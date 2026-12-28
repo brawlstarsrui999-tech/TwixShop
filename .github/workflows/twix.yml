@@ -29,13 +29,16 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
-          extensions: pdo_mysql,pdo_sqlite,curl,mbstring
+          extensions: pdo_mysql,pdo_sqlite,curl,mbstring,gd
       - run: |
           cd hosting
-          find . -name '*.php' -exec php -l {} \;
+          find . -name '*.php' -print0 | xargs -0 -n1 php -l
+          php artwork.php
+          test -s assets/home.png
           if test -f schema.sql; then
             mysql -h127.0.0.1 -uroot twix < schema.sql
             php tests.php
+            bash smoke.sh
           fi
       - run: if test -f paper/build.sh; then bash paper/build.sh; fi
       - uses: actions/upload-artifact@v4

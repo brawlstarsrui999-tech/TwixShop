@@ -124,7 +124,7 @@ function screen($u,$action,$m){
             if($a==='chest')need($u['factor'],'Включите 2FA.');
             q("UPDATE users SET $a=1-$a WHERE tg=?",$t);$u=user($t);
         }
-        $image='profile';$body="⚙ Настройки\n\nЗа первое подключение 2FA — 10 TwixCoin. При потере доступа свяжитесь с поддержкой.";
+        $image='settings';$body="⚙ Настройки\n\nЗа первое подключение 2FA — 10 TwixCoin. При потере доступа свяжитесь с поддержкой.";
         $rows[]=[btn('🔮 Байер · '.($u['buyer']?'вкл':'выкл'),'buyer')];
         if($id){
             $rows[]=[btn($u['factor']?'Отключить 2FA':'Включить 2FA','factor')];
@@ -136,6 +136,7 @@ function screen($u,$action,$m){
         need($id);$key=id24();put('security',$t,[$key,$a,$u['factor']],120);
         $body=$a==='reset'?'Получить одноразовый код смены пароля?':($u['factor']?'Отключить подтверждение входа через Telegram?':'Подтверждать вход через Telegram?');
         $rows[]=[btn('Подтверждаю','secure:'.$key),btn('Отмена','cancelSecurity')];break;
+    case 'stopRecovery':need($id);forget('recovery',$id);logEvent($t,'recovery-cancel');$body='Восстановление отменено';break;
     case 'cancelSecurity':forget('security',$t);$body='Отменено';break;
     case 'secure':
         $s=getv('security',$t);need($id&&$s&&$v===$s[0]&&$u['factor']===$s[2]);
@@ -159,7 +160,7 @@ function screen($u,$action,$m){
         logEvent($t,$a,$v);break;
     case 'info':$image='info';$body="🌐 TwixRPG · Java 1.21.11\n".envv('SERVER_ADDRESS','Адрес уточняется');break;
     case 'tops':
-        $image='ranks';$labels=['money'=>'💰 Деньги','clan'=>'🏰 Казна кланов','time'=>'⌛ Онлайн','kills'=>'⚔ Убийства'];
+        $image=in_array($v,['money','clan','time','kills'],true)?$v:'ranks';$labels=['money'=>'💰 Деньги','clan'=>'🏰 Казна кланов','time'=>'⌛ Онлайн','kills'=>'⚔ Убийства'];
         $body=$v?"🏆 Топ-10 · ".$labels[$v]."\n\n".chart($u,$v):'🏆 Рейтинги TwixRPG';
         foreach($labels as $key=>$title)$rows[]=[btn($title,'tops:'.$key)];break;
     case 'promo':$next='promo';$body='Отправьте промокод. Применится большая скидка.';break;

@@ -48,3 +48,14 @@ verify(q("SELECT COUNT(*) FROM orders WHERE kind='buy'")->fetchColumn()==1,'buy 
 message(11,9,'/admin');click(12,9,'a:draft');message(13,9,'Test');
 $act='a:send:'.getv('draft',9)['id'];click(14,9,$act);click(15,9,$act);
 verify(q("SELECT count(*) FROM outbox WHERE priority=0")->fetchColumn()==2,'broadcast once');
+
+verify(lobby($gate)['state']===-1,'old session closed');
+$event=['op'=>'buyer','epoch'=>1,'rows'=>['stone'=>['Stone',1,2]]];
+q('UPDATE users SET buyer=1 WHERE tg=1');
+backend($event);$event['epoch']=2;backend($event);backend($event);
+verify(q("SELECT COUNT(*) FROM outbox WHERE JSON_EXTRACT(params,'$._buyer')=true")->fetchColumn()==1,'buyer rotation once');
+$event=['op'=>'chest','uuid'=>$id,'nick'=>'Bob','loc'=>'world 1 2 3'];
+backend($event);backend($event);
+verify(q("SELECT COUNT(*) FROM outbox WHERE params LIKE '%Bob%'")->fetchColumn()==1,'chest cooldown');
+backend(['op'=>'clans','rows'=>[['a','Twix',400,[$id]]]]);
+verify(str_contains(chart(user(1),'clan'),'Ваше место  ·  1'),'clan personal rank');

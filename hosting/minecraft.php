@@ -36,12 +36,13 @@ function lobby($d){
             notifyUser($u['tg'],'🔐 Код смены пароля использован в лобби. Если это не вы, обратитесь в поддержку.');
             return ['ok'=>true];
         case 'leave':
+            put('closed',$sid,1,180);
             if($g&&$g['sid']===$sid){
-                if($g['state']===1)put('gate',$id,$g,8);else forget('gate',$id);
+                forget('gate',$id);
             }
             return [];
         case 'gate':
-            if(!$sid)return ['state'=>-1];
+            if(!$sid||getv('closed',$sid))return ['state'=>-1];
             if($u)q('UPDATE users SET nick=? WHERE uuid=?',$d['nick'],$id);
             if(!$g||$g['sid']!==$sid){
                 $key=id24();$need=!empty($u['factor']);
@@ -64,7 +65,7 @@ function backend($d){
         case 'admit':
             $gate=getv('gate',$id);
             if(($gate['state']??0)!==1)return [];
-            forget('gate',$id);return ['ok'=>true];
+            put('closed',$gate['sid'],1,180);forget('gate',$id);return ['ok'=>true];
         case 'poll':
             $res=['guards'=>q('SELECT uuid FROM users WHERE factor=1 AND chest=1')->fetchAll(PDO::FETCH_COLUMN)];
             $o=one("SELECT * FROM orders a WHERE status IN ('queued','running') AND ready<=?
