@@ -1,0 +1,6 @@
+name: TwixMain
+version: 2.0.0
+main: ru.twix.Main
+api-version: '1.21.11'
+depend: [PlayerPoints, LuckPerms, Vault]
+softdepend: [BuyerPlugin, ClanPlugin, SpawnerPickaxe]

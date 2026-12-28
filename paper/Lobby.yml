@@ -1,0 +1,10 @@
+name: TwixLobby
+version: 2.0.0
+main: ru.twix.Lobby
+api-version: '1.21.11'
+depend: [LoginSecurity]
+commands:
+  twixlink:
+    description: Получить код привязки
+  twixreset:
+    description: Смена пароля

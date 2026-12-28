@@ -1,0 +1,6 @@
+url: https://example.invalid/bridge.php
+ranks: [coal, iron, gold, diamond, emerald, netherite]
+commands:
+ - 'minecraft:give {player} minecraft:amethyst_shard 16'
+ - 'minecraft:experience add {player} 5 levels'
+ - 'spawnerpickaxe:givespawnerpick {player}'
