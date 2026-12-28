@@ -1,0 +1,48 @@
+name: TwixRPG
+on:
+  push:
+    branches: [codex/php83-twix]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MYSQL_DATABASE: twix
+          MYSQL_ROOT_HOST: "%"
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_mysql,pdo_sqlite,curl,mbstring
+      - run: |
+          cd hosting
+          find . -name '*.php' -exec php -l {} \;
+          if test -f schema.sql; then
+            mysql -h127.0.0.1 -uroot twix < schema.sql
+            php tests.php
+          fi
+      - run: if test -f paper/build.sh; then bash paper/build.sh; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TwixRPG
+          path: |
+            hosting/
+            paper/*.jar
+            paper/*.yml
+            INSTALL.md
