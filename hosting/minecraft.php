@@ -117,11 +117,15 @@ function backend($d){
             $parts=["🔮 Байер обновился\nСдача / покупка"];
             foreach($d['rows'] as [$name,$sell,$buy]){
                 $i=count($parts)-1;
-                if(mb_strlen($parts[$i])>3400)$parts[]='✦ Продолжение';
+                if(mb_strlen($parts[$i])>800)$parts[]='✦ Продолжение';
                 $parts[count($parts)-1].="\n".preg_replace('/§./u','',$name)."  ·  $sell / $buy";
             }
             foreach(q('SELECT tg FROM users WHERE buyer=1') as $r)
-                foreach($parts as $i=>$text)queueMsg("buyer:$hash:$i",$r['tg'],['text'=>$text,'_buyer'=>true]);
+                foreach($parts as $i=>$text){
+                    $photo=$i===0&&mb_strlen($text)<1000&&is_file(__DIR__.'/assets/buyer.png');
+                    queueMsg("buyer:$hash:$i",$r['tg'],[($photo?'caption':'text')=>$text,'_buyer'=>true,
+                       'reply_markup'=>['inline_keyboard'=>[[btn('Настройки уведомлений','settings')]]]],$photo?'sendPhoto':'sendMessage');
+                }
     }
     return [];
 }

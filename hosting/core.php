@@ -37,7 +37,7 @@ function once($b,$k,$ttl=0){
     put($b,$k,1,$ttl);return true;
 }
 function logEvent($t,$action,$detail=[]){q('INSERT INTO audit(actor,action,details) VALUES(?,?,?)',$t,$action,js($detail));}
-function admin($t){return in_array((string)$t,explode(',',envv('ADMIN_IDS')),true);}
+function admin($t){return in_array((string)$t,array_map('trim',explode(',',envv('ADMIN_IDS'))),true);}
 function support(){return (int)envv('SUPPORT_ID');}
 function uid($uuid){return one('SELECT * FROM users WHERE uuid=?',$uuid);}
 function user($t){return one('SELECT * FROM users WHERE tg=?',$t);}
@@ -87,6 +87,7 @@ function drain($limit=8){
             if(isset($p['_buyer'])){
                 if(!user($o['dest'])['buyer']){q("UPDATE outbox SET status='skip' WHERE id=?",$o['id']);continue;}
                 unset($p['_buyer']);
+                if($o['method']==='sendPhoto')$p['photo']=new CURLFile(__DIR__.'/assets/buyer.png','image/png');
             }
             $r=tg($o['method'],['chat_id'=>$o['dest']]+$p);
             if(($r['error_code']??0)==429){

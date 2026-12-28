@@ -235,6 +235,13 @@ function screen($u,$action,$m){
         if($v)$rows[]=[btn('‹ Управление','a')];break;
     }
     q('UPDATE users SET state=? WHERE tg=?',$next,$t);
+    if(count($rows)>80){
+        $page=(int)$w;
+        $many=$rows;
+        $rows=array_slice($many,$page*75,75);
+        if($page>0)$rows[]=[btn('‹ Сначала',"$a:$v:0")];
+        if(count($many)>($page+1)*75)$rows[]=[btn('Далее ›',"$a:$v:".($page+1))];
+    }
     if($a!=='home')$rows[]=$back;
     return ['t'=>$t,'card'=>[$image,mb_substr($body,0,1000),array_slice($rows,0,90)]];
 }
