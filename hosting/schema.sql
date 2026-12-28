@@ -1,0 +1,32 @@
+CREATE TABLE IF NOT EXISTS records (
+ bucket VARCHAR(32) CHARACTER SET ascii NOT NULL,
+ k VARCHAR(160) CHARACTER SET ascii NOT NULL,
+ v JSON NOT NULL, expires BIGINT NOT NULL DEFAULT 0,
+ PRIMARY KEY(bucket,k), KEY expiry(expires)
+) ENGINE=InnoDB;
+INSERT IGNORE INTO records VALUES('system','lock','{}',0);
+CREATE TABLE IF NOT EXISTS users (
+ tg BIGINT PRIMARY KEY, uuid CHAR(36) UNIQUE, nick VARCHAR(32),
+ balance INT UNSIGNED, rank_name VARCHAR(80) DEFAULT 'default', synced BIGINT DEFAULT 0,
+ panel BIGINT, state VARCHAR(140) DEFAULT '', factor BOOLEAN DEFAULT 0,
+ buyer BOOLEAN DEFAULT 0, chest BOOLEAN DEFAULT 1, promo VARCHAR(32) DEFAULT ''
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS orders (
+ id CHAR(24) PRIMARY KEY, tg BIGINT NOT NULL, uuid CHAR(36) NOT NULL,
+ kind VARCHAR(16), title VARCHAR(128), delta INT, data JSON, status VARCHAR(20),
+ stars INT DEFAULT 0, charge VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin UNIQUE,
+ created BIGINT, ready BIGINT DEFAULT 0, KEY tasks(status,ready), KEY history(tg,created)
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS outbox (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, dedup CHAR(64) UNIQUE, dest BIGINT,
+ method VARCHAR(48), params JSON, status VARCHAR(16) DEFAULT 'new', due BIGINT DEFAULT 0,
+ priority INT DEFAULT 0, KEY queue(status,priority,due)
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS scores (
+ category VARCHAR(12), uid VARCHAR(64), title VARCHAR(100), score DECIMAL(26,2),
+ PRIMARY KEY(category,uid),KEY chart(category,score)
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS audit (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, actor BIGINT, action VARCHAR(80),
+ details JSON, created TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
