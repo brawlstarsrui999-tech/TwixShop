@@ -1,2 +1,8 @@
 build/
 *.jar
+*.crt
+*.pem
+*.key
+*.p12
+*.jks
+*.pfx

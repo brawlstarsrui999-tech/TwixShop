@@ -5,3 +5,7 @@ data/
 *.db*
 *.sqlite*
 __pycache__/
+*.crt
+*.p12
+*.pfx
+*.jks

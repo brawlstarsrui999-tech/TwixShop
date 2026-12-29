@@ -144,5 +144,6 @@ def app(db,keys):
 def tls():
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version=ssl.TLSVersion.TLSv1_2
-    ctx.load_cert_chain(os.environ['TLS_CERT'],os.environ['TLS_KEY'],password=os.getenv('TLS_KEY_PASSWORD',''))
+    from setup_tls import paths
+    ctx.load_cert_chain(*paths(),password=os.getenv('TLS_KEY_PASSWORD',''))
     return ctx

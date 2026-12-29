@@ -70,6 +70,22 @@ jobs:
           assert d.one("select count(*) n from outbox where priority=0")['n']>=2
           print('Imported PHP account, shop, 2FA, Stars receipt and delivery queue')
           PY
+      - name: Reject credential files and inspect packaged JARs
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          def verify(path,data):
+              assert not path.endswith(('.pem','.key','.crt','.pfx','.jks','.p12','.env')),path
+              assert b'PRIVATE KEY-----' not in data,path
+          for p in Path('wispbyte').rglob('*'):
+              if p.is_file():
+                  verify(str(p),p.read_bytes())
+                  if p.suffix=='.jar':
+                      with ZipFile(p) as jar:
+                          assert 'ru/twix/PinnedTls.class' in jar.namelist()
+                          for name in jar.namelist():verify(name,jar.read(name))
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: TwixRPG-Wispbyte
@@ -77,4 +93,7 @@ jobs:
             wispbyte/
             !wispbyte/**/__pycache__/
             !wispbyte/data/
+            !wispbyte/**/*.pem
+            !wispbyte/**/*.crt
+            !wispbyte/**/*.key
           if-no-files-found: error

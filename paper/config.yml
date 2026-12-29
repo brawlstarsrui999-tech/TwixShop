@@ -1,4 +1,4 @@
-url: https://example.invalid/bridge.php
+url: https://78.154.103.58:9833/bridge.php
 ranks: [coal, iron, gold, diamond, emerald, netherite]
 commands:
  - 'minecraft:give {player} minecraft:amethyst_shard 16'

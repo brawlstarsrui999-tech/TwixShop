@@ -14,17 +14,26 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 public abstract class Bridge extends JavaPlugin implements Listener {
     final Gson json=new Gson();
-    private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+    private HttpClient http;
+    private PinnedTls tls;
     private URI url;
     private String role;
     private byte[] key;
     public void onEnable(){
         saveDefaultConfig();
         role=getName().substring(4).toLowerCase(Locale.ROOT);
+        try{
         url=URI.create(getConfig().getString("url"));
         key=System.getenv().getOrDefault("TWIX_"+role.toUpperCase(Locale.ROOT),"").getBytes(UTF_8);
-        if(key.length<32||!"https".equals(url.getScheme())||url.getHost().endsWith(".invalid"))
+        if(key.length<32||!"https".equals(url.getScheme())||url.getHost()==null||url.getUserInfo()!=null||url.getQuery()!=null||url.getFragment()!=null||url.getHost().endsWith(".invalid"))
             throw new IllegalStateException("Настройте секрет и URL до открытия сервера");
+        tls=new PinnedTls(getDataFolder().toPath().resolve("server.crt"));
+        http=tls.client();
+        getLogger().info("Twix TLS SHA-256: "+tls.fingerprint());
+        }catch(Exception error){
+            http=null;
+            getLogger().severe("Мост заблокирован. Проверьте URL, ключ окружения и server.crt: "+error.getClass().getSimpleName());
+        }
         Bukkit.getPluginManager().registerEvents(this,this);
     }
     void sync(Runnable r){Bukkit.getScheduler().runTask(this,r);}
@@ -45,6 +54,8 @@ public abstract class Bridge extends JavaPlugin implements Listener {
     }
     JsonObject send(String op,Object... fields){
         try{
+            if(http==null)throw new SecurityException();
+            tls.checkValidity();
             var d=new JsonObject();
             d.addProperty("op",op);
             for(int i=0;i<fields.length;i+=2)d.add(fields[i].toString(),json.toJsonTree(fields[i+1]));

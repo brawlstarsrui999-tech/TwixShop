@@ -151,7 +151,8 @@ class Suite(unittest.TestCase):
     def test_https(self):
         async def run():
             f=Path(self.tmp.name);cert=str(f/'cert.pem');priv=str(f/'key.pem')
-            subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-keyout',priv,'-out',cert],check=True,capture_output=True)
+            from setup_tls import generate
+            generate(Path(cert),Path(priv),'127.0.0.1')
             keys={'main':os.urandom(32).hex(),'lobby':os.urandom(32).hex()}
             with patch.dict(os.environ,TLS_CERT=cert,TLS_KEY=priv,TWIX_PORT='31025'):
                 self.assertEqual(port(),31025)
@@ -160,7 +161,7 @@ class Suite(unittest.TestCase):
             try:
                 url=server.make_url('/bridge.php');self.assertEqual(url.scheme,'https')
                 trusted=ssl.create_default_context(cafile=cert)
-                await probe(str(url),keys,trusted)
+                await probe(str(url),keys,cert)
                 async with aiohttp.ClientSession() as s:
                     with self.assertRaises(aiohttp.ClientConnectorCertificateError):await s.post(url)
                     async def send(role,body,expect,age=0,signas=None):
