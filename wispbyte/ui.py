@@ -1,7 +1,7 @@
 """Russian Telegram screens. Routes never trust callback_data for permissions."""
-import re,json,os,sqlite3
+import re,os,sqlite3
 from urllib.parse import urlsplit
-from storage import RANKS,COMMANDS,DEFAULT,Denied,button,row,need,number,key,digest,otp,now
+from storage import RANKS,COMMANDS,DEFAULT,Denied,row,need,number,key,digest,otp,now
 from bridge import decide
 
 FIELDS={'name':'Название','description':'Описание','price':'Цена','image':'Фото','cat':'Категория','discount':'Скидка %','command':'Команда','target':'Группа','upgrade':'Зачёт','days':'Срок','active':'Публикация','deleted':'Удаление'}

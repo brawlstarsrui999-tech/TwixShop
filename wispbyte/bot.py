@@ -1,5 +1,5 @@
 """Wispbyte entry point. One asyncio loop, one persistent SQLite database."""
-import asyncio, json, logging, os, ssl, time, signal, re, sys
+import asyncio, json, logging, os, ssl, signal, re, sys
 from pathlib import Path
 import aiohttp
 from aiohttp import web

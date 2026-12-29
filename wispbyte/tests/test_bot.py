@@ -182,9 +182,9 @@ class Suite(unittest.TestCase):
     def test_recovery(self):
         self.link();db=self.d;db.factor(db.user(1),True)
         db.put('ticket','case',dict(user=1))
+        os.environ['RECOVERY_KEY']=os.urandom(32).hex()
         operator(db,'recover',[U,'case'])
-        k=db.get('recovery',U)[0]
-        with self.assertRaises(Denied):operator(db,'recover-final',[U,k])
+        with self.assertRaises(Denied):operator(db,'recover-final',[U])
         self.click('stopRecovery')
         self.assertIsNone(db.get('recovery',U))
         self.assertEqual(db.user(1)['factor'],1)
@@ -234,3 +234,60 @@ class Suite(unittest.TestCase):
             d.send(1,{'text':'x'});d.q("UPDATE outbox SET status='sending' WHERE status='new'")
             self.restart();self.assertTrue(self.d.one("SELECT * FROM outbox WHERE status='review'"))
         asyncio.run(run())
+
+    def test_telegram_transport(self):
+        async def run():
+            from aiohttp import web
+            seen=[]
+            async def endpoint(request):
+                form=await request.post()
+                method=request.match_info['method']
+                if method=='sendPhoto':
+                    self.assertTrue(form['photo'].file.read().startswith(b'\x89PNG'))
+                    self.assertEqual(len(json.loads(form['reply_markup'])['inline_keyboard']),5)
+                    result={'message_id':55,'photo':[{'file_id':'cached'}]}
+                elif method=='editMessageMedia':
+                    self.assertEqual(json.loads(form['media'])['media'],'attach://asset')
+                    self.assertTrue(form['asset'].file.read().startswith(b'\x89PNG'))
+                    self.assertEqual(int(form['message_id']),55)
+                    result={'message_id':55}
+                else:
+                    self.assertEqual(method,'getUpdates')
+                    self.assertEqual(int(form['timeout']),28)
+                    result=[]
+                seen.append(method)
+                return web.json_response({'ok':True,'result':result})
+            server_app=web.Application(client_max_size=12000000)
+            server_app.router.add_post('/{method}',endpoint)
+            server=TestServer(server_app)
+            await server.start_server()
+            try:
+                async with aiohttp.ClientSession() as s:
+                    tg=Telegram(self.d,s,'fixture')
+                    tg.base=str(server.make_url('/'))
+                    await tg.call('getUpdates',timeout=28)
+                    await tg.drain_one()
+                    self.click('coins')
+                    await tg.drain_one()
+                    self.assertEqual(seen,['getUpdates','sendPhoto','editMessageMedia'])
+            finally:await server.close()
+        asyncio.run(run())
+    def test_reused_charge_distinct_orders(self):
+        self.link();d=self.d;d.live=True
+        for i in range(2):
+            k=d.order(d.user(1),'credit','XTR',50,status='invoice',stars=50)
+            p=dict(currency='XTR',total_amount=50,invoice_payload=k,telegram_payment_charge_id='same',id=str(i))
+            self.assertTrue(d.payment(1,p,False))
+            self.assertEqual(d.payment(1,p,True),i==0)
+        self.assertEqual(d.q("SELECT COUNT(*) FROM orders WHERE kind='credit' AND status='queued'").fetchone()[0],1)
+    def test_non_admin_recovery_and_order_review(self):
+        self.link()
+        self.click('a:send:fake');self.assertFalse(self.d.one("SELECT * FROM outbox WHERE priority=0"))
+        k=self.d.order(self.d.user(1),'adjust','Example',-10)
+        j=backend(self.d,dict(op='poll'))
+        self.assertEqual(j['id'],k)
+        backend(self.d,dict(op='report',id=k,uuid=U,status='review',balance=490,rank='default'))
+        k2=self.d.order(self.d.user(1),'adjust','Example',1)
+        self.assertNotIn('id',backend(self.d,dict(op='poll')))
+        operator(self.d,'resolve',[k,'done','checked'])
+        self.assertEqual(backend(self.d,dict(op='poll'))['id'],k2)

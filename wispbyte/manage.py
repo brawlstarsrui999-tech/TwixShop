@@ -1,7 +1,7 @@
 """Offline import, backup, supervised recovery and reconciliation."""
 import sys,os,sqlite3,json,hashlib,hmac
 from pathlib import Path
-from storage import DB,need,now,key,row,Denied,js
+from storage import DB,need,now,digest,row,Denied,js
 from bot import database_path
 
 def import_php(db,path):
@@ -65,12 +65,12 @@ def operator(db,act,args):
         if act=='recover':
             id,ticket=args;u=db.player(id)
             need(u.get('factor') and db.get('ticket',ticket) and not db.get('recovery',id))
-            k=key();db.put('recovery',id,[k,now()+86400,u['tg']],172800)
+            k=os.environ['RECOVERY_KEY'];need(len(k)>=32);db.put('recovery',id,[digest(k),now()+86400,u['tg']],172800)
             db.notify(u['tg'],'⚠ Оператор запросил восстановление. Отменить можно в течение суток.',[row(('Отклонить восстановление','stopRecovery'))],10)
-            db.log(0,act,[id,ticket]);print('Ключ на 24–48 ч:',k)
+            db.log(0,act,[id,ticket]);print('Запрос принят. Завершите через 24–48 часов.')
         elif act=='recover-final':
-            id,k=args;r=db.get('recovery',id);u=db.player(id)
-            need(r and now()>=r[1] and hmac.compare_digest(k,r[0]) and u['tg']==r[2])
+            id,=args;k=os.environ['RECOVERY_KEY'];r=db.get('recovery',id);u=db.player(id)
+            need(r and now()>=r[1] and hmac.compare_digest(digest(k),r[0]) and u['tg']==r[2])
             need(not db.one("SELECT id FROM orders WHERE uuid=? AND status IN ('queued','running','review','checkout')",id))
             db.pop('recovery',id);db.pop('current',id);db.pop('security',u['tg'])
             db.factor(u,False)
