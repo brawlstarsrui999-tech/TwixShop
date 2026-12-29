@@ -9,3 +9,6 @@ __pycache__/
 *.p12
 *.pfx
 *.jks
+.env.*
+/assets/
+/paper/

@@ -1,4 +1,4 @@
-"""Run once on Wispbyte, before bot.py. Never overwrites a key pair."""
+"""Prepare local TLS on first launch and check it on restart. Never overwrites a key pair."""
 import ipaddress, os, ssl, sys
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -44,7 +44,7 @@ def generate(cert_path,key_path,ip=IP):
         name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,str(address))])
         cert=(x509.CertificateBuilder().subject_name(name).issuer_name(name)
             .public_key(private.public_key()).serial_number(x509.random_serial_number())
-            .not_valid_before(now-timedelta(minutes=5)).not_valid_after(now+timedelta(days=365))
+            .not_valid_before(now).not_valid_after(now+timedelta(days=365))
             .add_extension(x509.SubjectAlternativeName([x509.IPAddress(address)]),critical=False)
             .add_extension(x509.BasicConstraints(ca=False,path_length=None),critical=True)
             .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),critical=False)
@@ -60,14 +60,19 @@ def generate(cert_path,key_path,ip=IP):
     ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert_path,key_path,password=password)
     return cert
 
-if __name__=='__main__':
-    os.umask(0o077)
+def prepare():
     certpath,keypath=paths()
-    try:
-        cert=generate(certpath,keypath,os.getenv('TWIX_IP',IP))
-    except (ValueError,OSError) as e:
-        sys.exit('TLS: '+str(e))
+    cert=generate(certpath,keypath,os.getenv('TWIX_IP',IP))
     print('Публичный сертификат:',certpath)
     print('SHA-256:',cert.fingerprint(hashes.SHA256()).hex())
     print('Годен до:',cert.not_valid_after_utc)
-    print('На Paper копируйте только публичный server.crt.')
+    print('На Paper копируйте только публичный server.crt.',flush=True)
+
+if __name__=='__main__':
+    from settings import load_settings
+    load_settings()
+    os.umask(0o077)
+    try:
+        prepare()
+    except (ValueError,OSError) as e:
+        sys.exit('TLS: '+str(e))

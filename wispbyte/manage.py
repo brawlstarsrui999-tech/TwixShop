@@ -103,5 +103,7 @@ def main():
     finally:db.conn.close()
 
 if __name__=='__main__':
+    from settings import load_settings
+    load_settings()
     try:main()
     except Denied as e:sys.exit(str(e))

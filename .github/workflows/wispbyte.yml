@@ -76,13 +76,17 @@ jobs:
           from pathlib import Path
           from zipfile import ZipFile
           def verify(path,data):
+              assert not Path(path).name.startswith(".env"),path
               assert not path.endswith(('.pem','.key','.crt','.pfx','.jks','.p12','.env')),path
               assert b'PRIVATE KEY-----' not in data,path
+          for name in ['start.py','paper/TwixMain.jar','paper/TwixLobby.jar']:
+              assert Path('wispbyte',name).is_file()
           for p in Path('wispbyte').rglob('*'):
               if p.is_file():
                   verify(str(p),p.read_bytes())
                   if p.suffix=='.jar':
                       with ZipFile(p) as jar:
+                          assert 'ru/twix/BridgeAuth.class' in jar.namelist()
                           assert 'ru/twix/PinnedTls.class' in jar.namelist()
                           for name in jar.namelist():verify(name,jar.read(name))
           PY
@@ -92,6 +96,7 @@ jobs:
           path: |
             wispbyte/
             !wispbyte/**/__pycache__/
+            !wispbyte/**/.env*
             !wispbyte/data/
             !wispbyte/**/*.pem
             !wispbyte/**/*.crt

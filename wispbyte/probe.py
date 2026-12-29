@@ -42,6 +42,8 @@ async def probe(url,keys,certpath):
     await asyncio.to_thread(check,url,keys,certpath)
 
 if __name__=='__main__':
+    from settings import load_settings
+    load_settings()
     keys={k:os.environ['TWIX_'+k.upper()] for k in ['main','lobby'] if os.getenv('TWIX_'+k.upper())}
     if not keys:raise SystemExit('Укажите TWIX_MAIN и/или TWIX_LOBBY')
     check(os.getenv('PUBLIC_API_URL',URL),keys,paths()[0])

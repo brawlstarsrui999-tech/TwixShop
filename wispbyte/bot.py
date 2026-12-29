@@ -124,8 +124,8 @@ def port():
         if os.getenv(k):
             v=int(os.environ[k])
             if 1<=v<=65535:return v
-            break
-    raise RuntimeError('Укажите выделенный порт TWIX_PORT')
+            raise RuntimeError('Проверьте TWIX_PORT')
+    return 9833
 async def main():
     token=os.environ['BOT_TOKEN']
     if not re.fullmatch(r'\d+:[\w-]{25,}',token):raise RuntimeError('Проверьте BOT_TOKEN')
@@ -164,11 +164,18 @@ async def main():
         await asyncio.gather(*tasks,return_exceptions=True)
         await runner.cleanup();db.conn.close()
 
-if __name__=='__main__':
+def run():
     os.umask(0o077)
     logging.basicConfig(level=logging.INFO)
     try:asyncio.run(main())
     except KeyError as e:sys.exit('Не задана переменная окружения '+str(e))
     except RuntimeError as e:sys.exit(str(e))
+    except ValueError:sys.exit("Проверьте числовые параметры в .env")
     except APIError as e:sys.exit('Telegram API '+str(e.status)+' — проверьте токен и другие экземпляры')
     except (ssl.SSLError,OSError) as e:sys.exit(f'Проверьте TLS, порт, базу и сетевой доступ ({type(e).__name__})')
+
+
+if __name__=='__main__':
+    from settings import load_settings
+    load_settings()
+    run()
