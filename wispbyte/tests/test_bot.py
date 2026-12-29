@@ -7,6 +7,8 @@ from storage import DB,now,Denied
 from bridge import mac,app,tls,backend,lobby,decide
 from ui import process,chart
 from bot import Telegram,port,APIError
+from probe import probe
+from manage import operator,old_python
 
 U=str(uuid.uuid4())
 class Suite(unittest.TestCase):
@@ -158,6 +160,7 @@ class Suite(unittest.TestCase):
             try:
                 url=server.make_url('/bridge.php');self.assertEqual(url.scheme,'https')
                 trusted=ssl.create_default_context(cafile=cert)
+                await probe(str(url),keys,trusted)
                 async with aiohttp.ClientSession() as s:
                     with self.assertRaises(aiohttp.ClientConnectorCertificateError):await s.post(url)
                     async def send(role,body,expect,age=0,signas=None):
@@ -176,6 +179,46 @@ class Suite(unittest.TestCase):
                     await send('lobby',json.dumps(dict(op='link',uuid=U,nick='Test')).encode(),200)
             finally:await server.close()
         asyncio.run(run())
+    def test_recovery(self):
+        self.link();db=self.d;db.factor(db.user(1),True)
+        db.put('ticket','case',dict(user=1))
+        operator(db,'recover',[U,'case'])
+        k=db.get('recovery',U)[0]
+        with self.assertRaises(Denied):operator(db,'recover-final',[U,k])
+        self.click('stopRecovery')
+        self.assertIsNone(db.get('recovery',U))
+        self.assertEqual(db.user(1)['factor'],1)
+    def test_old_python(self):
+        path=Path(self.tmp.name)/'old'
+        src=sqlite3.connect(path)
+        src.executescript("""
+          CREATE TABLE users AS SELECT 34 tg,'id' uuid,'Void' nick,15 balance,'gold' rank,'' promo;
+          CREATE TABLE categories AS SELECT 1 id,'Ранги' title;
+          CREATE TABLE goods AS SELECT 11 id,21 price,'Old' name;
+          CREATE TABLE promos AS SELECT 'PROMO' code,30 percent,50 remaining;
+          CREATE TABLE orders AS SELECT 'abc' id,34 tg,'buy' kind,'Gold' title,-15 delta,'{}' body,'queued' status,11 created;
+          CREATE TABLE audit AS SELECT 8 actor,'test' event;
+        """);src.close()
+        with self.assertRaises(RuntimeError):DB(path)
+        new=DB(Path(self.tmp.name)/'import',seed=False)
+        old_python(new,path)
+        self.assertEqual(new.get('goods',11)['price'],21)
+        self.assertEqual(new.user(34)['rank_name'],'gold')
+        self.assertEqual(new.one("SELECT status FROM orders")['status'],'review')
+        new.conn.close()
+    def test_poll_offset(self):
+        class Stop(Exception):pass
+        class Fake(Telegram):
+            async def call(self,method,**kwargs):
+                if kwargs['offset']==0:
+                    return [{'update_id':100,'message':{'chat':{'type':'private','id':10},'from':{'id':10},'text':'/start'}}]
+                if kwargs['offset']==101:raise Stop()
+                raise AssertionError()
+        self.d.pop("system","offset")
+        with self.assertRaises(Stop):asyncio.run(Fake(self.d,None,'').poll())
+        self.restart()
+        self.assertEqual(self.d.get('system','offset'),101)
+        self.assertEqual(self.d.q("SELECT COUNT(*) FROM outbox WHERE dest=10").fetchone()[0],1)
     def test_delivery(self):
         class Fake(Telegram):
             attempts=0

@@ -3,8 +3,8 @@ import os, hmac, json, ssl, uuid, re
 from aiohttp import web
 from storage import now,js,digest,key,otp,row,number,Denied
 
-LOBBY={'gate','leave','redeem','link'}
-MAIN={'poll','report','admit','buyer','stats','clans','chest'}
+LOBBY={'health','gate','leave','redeem','link'}
+MAIN={'health','poll','report','admit','buyer','stats','clans','chest'}
 
 def decide(db,u,k,allow):
     id=u['uuid'];g=db.get('gate',id)
@@ -129,10 +129,11 @@ def app(db,keys):
         try:
             d=json.loads(raw)
             if not isinstance(d,dict) or d.get('op') not in (LOBBY if role=='lobby' else MAIN):raise web.HTTPForbidden()
-            if d['op'] in LOBBY|{'report','admit','chest'} and str(uuid.UUID(d['uuid']))!=d['uuid']:raise ValueError
+            if d['op'] in (LOBBY-{'health'})|{'report','admit','chest'} and str(uuid.UUID(d['uuid']))!=d['uuid']:raise ValueError
             with db.tx():
                 if not db.once('nonce',n,120):raise web.HTTPConflict()
-                data=js((lobby if role=='lobby' else backend)(db,d)).encode()
+                result={'ok':True,'role':role} if d['op']=='health' else (lobby if role=='lobby' else backend)(db,d)
+                data=js(result).encode()
         except (KeyError,ValueError,TypeError,AttributeError,Denied):raise web.HTTPBadRequest()
         return web.Response(body=data,content_type='application/json',headers={'X-Mac':mac(keys[role],'response\n'+n,data)})
     server=web.Application(client_max_size=2*1024*1024)

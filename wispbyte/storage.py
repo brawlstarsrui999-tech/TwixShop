@@ -23,10 +23,14 @@ def number(v,lo=1,hi=10**8):
     return int(v)
 
 class DB:
-    def __init__(self,path,seed=True):
+    def __init__(self,path,seed=True,worker=True):
         Path(path).parent.mkdir(parents=True,exist_ok=True)
         self.conn=sqlite3.connect(path,timeout=10,isolation_level=None)
         self.conn.row_factory=sqlite3.Row
+        columns={r[1] for r in self.conn.execute("PRAGMA table_info(users)")}
+        if columns and "rank_name" not in columns:
+            self.conn.close()
+            raise RuntimeError("Старая схема. Перенесите данные через manage.py import-python в новый TWIX_DB.")
         self.conn.executescript("""
         PRAGMA journal_mode=WAL;
         PRAGMA synchronous=FULL;
@@ -55,7 +59,7 @@ class DB:
         self.mandatory=os.getenv('REQUIRE_2FA','0')=='1'
         self.rate=number(os.getenv('TC_RATE','1'),1,1000)
         with self.tx():
-            self.q("UPDATE outbox SET status='review' WHERE status='sending'")
+            if worker:self.q("UPDATE outbox SET status='review' WHERE status='sending'")
             if seed and not self.items('cat'):self.seed()
     @contextmanager
     def tx(self):

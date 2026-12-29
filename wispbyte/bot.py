@@ -88,11 +88,12 @@ class Telegram:
         if t:p['chat_id']=t
         await self.call(method,**p)
         return 'sent'
-    async def drain_one(self):
+    async def drain_one(self,fast=False):
         db=self.db
         if db.get('system','pause'):return False
         with db.tx():
-            o=db.one("SELECT * FROM outbox WHERE status='new' AND due<=? ORDER BY priority DESC,id LIMIT 1",now())
+            condition="priority>=20" if fast else "priority<20"
+            o=db.one(f"SELECT * FROM outbox WHERE status='new' AND due<=? AND {condition} ORDER BY priority DESC,id LIMIT 1",now())
             if not o:return False
             db.q("UPDATE outbox SET status='sending' WHERE id=?",o['id'])
         try:status=await self.deliver(o)
@@ -108,13 +109,13 @@ class Telegram:
             status='review'
         db.q("UPDATE outbox SET status=?,params=CASE WHEN ?='review' THEN params ELSE '{}' END WHERE id=?",status,status,o['id'])
         return True
-    async def worker(self):
+    async def worker(self,fast=False):
         cleanup=0
         while True:
-            if now()>=cleanup:
+            if not fast and now()>=cleanup:
                 self.db.q('DELETE FROM records WHERE expires>0 AND expires<=?',now())
                 cleanup=now()+60
-            sent=await self.drain_one()
+            sent=await self.drain_one(fast)
             await asyncio.sleep(.075 if sent else .2)
 
 def database_path():return Path(os.getenv('TWIX_DB',str(ROOT/'data'/'store.sqlite')))
@@ -137,7 +138,7 @@ async def main():
         lock=open(str(path)+'.lock','a')
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     db=DB(path)
-    if not db.support or db.support not in db.admins:raise RuntimeError('Укажите ADMIN_IDS и SUPPORT_ID')
+    if db.support<=0 or db.support not in db.admins:raise RuntimeError('Укажите ADMIN_IDS и SUPPORT_ID')
     runner=web.AppRunner(app(db,keys),access_log=None)
     stop=asyncio.Event()
     if sys.platform=='linux':
@@ -155,7 +156,7 @@ async def main():
             await runner.setup()
             await web.TCPSite(runner,os.getenv('TWIX_HOST','0.0.0.0'),listen,ssl_context=ctx).start()
             log.info('@%s • long polling • HTTPS %s • Stars %s • обязательная 2FA %s',me['username'],listen,db.live,db.mandatory)
-            tasks=[asyncio.create_task(c) for c in (tg.poll(),tg.worker(),stop.wait())]
+            tasks=[asyncio.create_task(c) for c in (tg.poll(),tg.worker(),tg.worker(True),stop.wait())]
             done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
             for task in done:task.result()
     finally:
