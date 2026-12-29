@@ -16,6 +16,7 @@ def decide(db,u,k,allow):
 
 def lobby(db,d):
     op=d['op'];id=d['uuid'];u=db.player(id);g=db.get('gate',id)
+    if u and db.blocked(u['tg']) and op!='leave':return {'state':-1} if op=='gate' else {}
     if op=='link':
         if u or not db.once('issue',id,15):return {}
         c=otp();h=digest(c)
@@ -44,17 +45,17 @@ def lobby(db,d):
     db.put('gate',id,g,10 if g['state']==1 else 120)
     return {'state':g['state']}
 
-def job(db):
+def job(db,inventory=False):
     res={'guards':[r[0] for r in db.q('SELECT uuid FROM users WHERE factor=1 AND chest=1 AND uuid IS NOT NULL')]}
     ts=now()
-    o=db.one("""SELECT * FROM orders a WHERE status IN ('queued','running') AND ready<=?
+    o=db.one("""SELECT * FROM orders a WHERE status IN ('queued','running') AND ready<=? AND (? OR kind NOT IN ('gift','take'))
         AND NOT EXISTS(SELECT 1 FROM orders b WHERE b.uuid=a.uuid AND b.id<>a.id
         AND (b.status='review' OR (b.status='running' AND b.ready>?)))
-        ORDER BY ready,created,rowid LIMIT 1""",ts,ts)
+        ORDER BY ready,created,rowid LIMIT 1""",ts,inventory,ts)
     if o:
         db.q("UPDATE orders SET status='running',ready=? WHERE id=?",ts+60,o['id'])
         body=json.loads(o['data']) or {}
-        res.update({k:body[k] for k in ['command','days','target','expected'] if k in body})
+        res.update({k:body[k] for k in ['command','days','target','expected','source'] if k in body})
         res.update({k:o[k] for k in ['id','uuid','kind','delta']})
     return res
 
@@ -72,17 +73,25 @@ def report(db,d):
     if s!='wait' and o['kind']!='sync':
         db.log(o['tg'],s,o['id'])
         if s=='review' and db.support:db.notify(db.support,'⚠ Сверьте заказ '+o['id'])
+        if o['kind'] in ('adjust','gift','take'):
+            data=json.loads(o['data'])
+            if s=='failed' and o['kind']=='take':db.pop('taken',data['source'])
+            msg={'done':'✓ Выполнено','failed':'Отказ сервера','review':'Требуется сверка'}[s]+' · '+o['title']
+            if data.get('actor'):db.notify(data['actor'],msg+' · '+str(o['tg']))
+            if s=='done':db.notify(o['tg'],msg)
         if s=='done' and o['kind'] in ['credit','bonus']:db.notify(o['tg'],f"💎 Зачислено {o['delta']} TwixCoin")
     return {}
 
 def backend(db,d):
     op=d['op'];id=d.get('uuid')
     if op=='admit':
+        u=db.player(id)
+        if u and db.blocked(u['tg']):return {}
         g=db.get('gate',id)
         if not g or g['state']!=1 or (db.mandatory and not db.player(id).get('factor')):return {}
         db.put('closed',g['sid'],1,180);db.pop('gate',id)
         return {'ok':True}
-    if op=='poll':return job(db)
+    if op=='poll':return job(db,d.get('inventory')==1)
     if op=='report':return report(db,d)
     if op=='chest':
         u=db.player(id)

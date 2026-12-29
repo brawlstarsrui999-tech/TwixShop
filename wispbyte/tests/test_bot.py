@@ -68,8 +68,69 @@ class Suite(unittest.TestCase):
         self.assertNotIn(c,' '.join(d.conn.iterdump()))
         r=dict(op='redeem',uuid=U,code=c)
         self.assertTrue(lobby(d,r));d.pop('reset_try',U);self.assertFalse(lobby(d,r))
+    def confirm(self,t=8):
+        k=self.d.get('adminConfirm',t)['key']
+        self.click('a:confirm:'+k,t)
+        return k
+    def test_admin_stars_switch(self):
+        self.link()
+        self.assertTrue(self.d.live)
+        self.click('a:stars:0',1)
+        self.assertTrue(self.d.live)
+        self.click('invoice:100')
+        k=self.d.one("SELECT id FROM orders WHERE kind='credit'")['id']
+        p=dict(currency='XTR',total_amount=100,invoice_payload=k,telegram_payment_charge_id='realistic-fixture',id='q')
+        self.click('a:stars:0',8);self.restart()
+        self.assertFalse(self.d.live)
+        self.assertFalse(self.d.payment(1,p,False))
+        self.click('a:stars:1',9);self.restart()
+        self.assertTrue(self.d.payment(1,p,False))
+        self.click('a:stars:0',8)
+        self.assertTrue(self.d.payment(1,p,True))
+        self.assertFalse(self.d.payment(1,p,True))
+    def test_accounts(self):
+        self.link();d=self.d
+        self.click('a:find',8);self.msg('void',8)
+        self.assertIn(U,d.one("SELECT params FROM outbox WHERE dest=8 ORDER BY id DESC")['params'])
+        self.click('a:add:1',1);self.assertFalse(d.user(1)['state'])
+        self.click('a:add:1',8);self.msg('30',8)
+        k=self.confirm();self.click('a:confirm:'+k,8)
+        self.click('a:sub:1',8);self.msg('20',8);self.confirm()
+        self.assertEqual([r[0] for r in d.q("SELECT delta FROM orders WHERE kind='adjust' ORDER BY rowid")],[30,-20])
+        self.click('a:sub:1',8);self.msg('501',8)
+        self.assertIsNone(d.get('adminConfirm',8))
+    def test_gift_take(self):
+        self.link();d=self.d
+        self.click('a:gift:1:9',8);self.confirm()
+        self.assertNotIn('id',backend(d,dict(op='poll')))
+        gift=backend(d,dict(op='poll',inventory=1))
+        self.assertEqual((gift['kind'],gift['delta'],gift['uuid']),('gift',0,U))
+        backend(d,dict(op='report',id=gift['id'],uuid=U,status='done',balance=500,rank='default'))
+        self.click('a:take:1:'+gift['id'],8);self.confirm()
+        self.restart();d=self.d
+        take=backend(d,dict(op='poll',inventory=1))
+        self.assertEqual((take['kind'],take['source'],take['delta']),('take',gift['id'],0))
+        self.click('a:take:1:'+gift['id'],8)
+        self.assertIsNone(d.get('adminConfirm',8))
+        backend(d,dict(op='report',id=take['id'],uuid=U,status='failed',balance=500,rank='default'))
+        self.assertIsNone(d.get('taken',gift['id']))
+    def test_block(self):
+        self.link()
+        self.click('a:lock:9',8);self.assertIsNone(self.d.get('adminConfirm',8))
+        self.click('a:lock:1',8);self.confirm();self.restart()
+        d=self.d
+        self.assertTrue(d.blocked(1))
+        self.click('invoice:10');self.assertFalse(d.one("SELECT id FROM orders WHERE kind='credit'"))
+        gate=dict(op='gate',uuid=U,nick='Void',sid='new')
+        self.assertEqual(lobby(d,gate)['state'],-1)
+        self.assertFalse(backend(d,dict(op='admit',uuid=U)))
+        self.msg('/support');self.msg('Нужна помощь')
+        self.assertTrue(d.one('SELECT * FROM outbox WHERE dest=9'))
+        self.click('a:unlock:1',8);self.confirm()
+        self.assertEqual(lobby(d,gate)['state'],1)
     def test_stars(self):
         self.link();d=self.d
+        d.live=False
         self.assertFalse(d.live)
         self.click('invoice:500')
         k=d.one("SELECT id FROM orders WHERE kind='credit'")['id']
@@ -244,7 +305,8 @@ class Suite(unittest.TestCase):
                 form=await request.post()
                 method=request.match_info['method']
                 if method=='sendPhoto':
-                    self.assertTrue(form['photo'].file.read().startswith(b'\x89PNG'))
+                    if hasattr(form['photo'],'file'):self.assertTrue(form['photo'].file.read().startswith(b'\x89PNG'))
+                    else:self.assertEqual(form['photo'],'cached')
                     self.assertEqual(len(json.loads(form['reply_markup'])['inline_keyboard']),5)
                     result={'message_id':55,'photo':[{'file_id':'cached'}]}
                 elif method=='editMessageMedia':
@@ -270,7 +332,9 @@ class Suite(unittest.TestCase):
                     await tg.drain_one()
                     self.click('coins')
                     await tg.drain_one()
-                    self.assertEqual(seen,['getUpdates','sendPhoto','editMessageMedia'])
+                    self.msg('/start')
+                    await tg.drain_one()
+                    self.assertEqual(seen,['getUpdates','sendPhoto','editMessageMedia','sendPhoto'])
             finally:await server.close()
         asyncio.run(run())
     def test_reused_charge_distinct_orders(self):

@@ -1,5 +1,5 @@
 """Russian Telegram screens. Routes never trust callback_data for permissions."""
-import re,os,sqlite3
+import re,os,sqlite3,json
 from urllib.parse import urlsplit
 from storage import RANKS,COMMANDS,DEFAULT,Denied,row,need,number,key,digest,otp,now
 from bridge import decide
@@ -31,14 +31,123 @@ def chart(db,u,k):
     if rec:pos=db.one('SELECT COUNT(*)+1 n FROM scores WHERE category=? AND (score>? OR (score=? AND uid<?))',k,rec['score'],rec['score'],uid)['n']
     return '🏆 Топ-10 · '+TOP[k]+'\n\n'+('\n'.join(lines) or 'Ждём данные сервера')+f'\n\nВаше место · {pos}'
 
+def account(db,t,v,w,z):
+    need(t in db.admins)
+    back=row(('‹ Управление','a'))
+    if v=='stars':
+        need(w in ('0','1'))
+        db.live=w=='1'
+        db.log(t,'stars-switch',db.live)
+        return panel(db,t,'a')
+    if v=='find':
+        db.q("UPDATE users SET state='a:find' WHERE tg=?",t)
+        return card('admin','🔎 Введите Telegram ID, UUID или точный игровой ник.',[back])
+    if v=='users':
+        p=number(w or 0,0)
+        users=db.q('SELECT tg,nick FROM users ORDER BY tg LIMIT 9 OFFSET ?',8*p)
+        rows=[row((f"{r['nick'] or 'Без привязки'} · {r['tg']}",f"a:user:{r['tg']}")) for r in users]
+        nav=[]
+        if p:nav.append(('‹ Назад',f'a:users:{p-1}'))
+        if len(rows)>8:nav.append(('Далее ›',f'a:users:{p+1}'))
+        return card('admin','👥 Аккаунты',[row(('🔎 Найти','a:find'))]+rows[:8]+([row(*nav)] if nav else [])+[back])
+    if v=='confirm':
+        pending=db.get('adminConfirm',t)
+        need(pending and pending['key']==w,'Подтверждение устарело.')
+        w=str(pending['tg'])
+    uid=number(w,1,10**16-1)
+    u=db.user(uid);need(u,'Аккаунт не найден.')
+    prefix=f'a:user:{uid}'
+    go=row(('‹ К игроку',prefix))
+    blocked=db.blocked(uid)
+    label=f"{u['nick'] or 'Без привязки'} · {uid}"
+    if v=='user':
+        db.refresh(u)
+        lines=[f'👤 {label}',u['uuid'] or 'Minecraft не привязан',
+               '⛔ Заблокирован' if blocked else '🟢 Доступ открыт',
+               f"💎 {u['balance'] if u['balance'] is not None else '…'} TC · {u['rank_name']} · 2FA {'✓' if u['factor'] else '—'}"]
+        for o in db.q("SELECT title,status,delta FROM orders WHERE tg=? AND kind!='sync' ORDER BY rowid DESC LIMIT 5",uid):
+            lines.append(f"{o['title']} · {o['delta']:+} · {STATUS.get(o['status'],o['status'])}")
+        rows=[row(('↻ Обновить',prefix),('👥 Аккаунты','a:users'))]
+        if u['uuid']:
+            rows.extend([row(('＋ TwixCoin','a:add:'+w),('− TwixCoin','a:sub:'+w)),
+                         row(('🎁 Выдать','a:gifts:'+w),('Изъять','a:takes:'+w))])
+        if uid not in db.admins:rows.append(row(('Разблокировать' if blocked else 'Заблокировать',('a:unlock:' if blocked else 'a:lock:')+w)))
+        return card('admin','\n'.join(lines),rows+[back])
+    if v=='gifts':
+        rows=[row((g['name'],f'a:gift:{w}:{i}')) for i,g in db.items('goods').items() if g['active'] and not g['deleted']]
+        return card('admin','🎁 Бесплатная выдача · '+label,pages(rows,number(z or 0,0),f'a:gifts:{w}:')+[go])
+    if v=='takes':
+        p=number(z or 0,0)
+        orders=list(db.q("""SELECT id,title FROM orders o WHERE tg=? AND uuid=? AND status='done' AND kind IN ('buy','gift')
+            AND NOT EXISTS (SELECT 1 FROM records WHERE bucket='taken' AND k=o.id)
+            ORDER BY rowid DESC LIMIT 9 OFFSET ?""",uid,u['uuid'],8*p))
+        rows=[row((o['title']+' · '+o['id'][-6:],f"a:take:{uid}:{o['id']}")) for o in orders]
+        nav=[]
+        if p:nav.append(('‹ Назад',f'a:takes:{uid}:{p-1}'))
+        if len(rows)>8:nav.append(('Далее ›',f'a:takes:{uid}:{p+1}'))
+        return card('admin','Изъятие по выполненному заказу · '+label+('' if rows else '\nНет доступных выдач.'),rows[:8]+([row(*nav)] if nav else [])+[go])
+    if v in ('add','sub') and not z:
+        db.q("UPDATE users SET state=? WHERE tg=?",f'a:{v}:{uid}',t)
+        return card('admin',('Начисление' if v=='add' else 'Списание')+' · '+label+'\nВведите сумму TwixCoin положительным числом.',[go])
+    if v=='confirm':
+        need(pending['uuid']==u['uuid'])
+        action,argument=pending['action'],pending['argument']
+    else:action,argument=v,z
+    data=dict(actor=t)
+    delta=0
+    if action in ('lock','unlock'):
+        need(uid not in db.admins and blocked==(action=='unlock'))
+        title='Закрыть магазин и следующий вход в игру' if action=='lock' else 'Разблокировать аккаунт'
+    elif action in ('add','sub'):
+        delta=number(argument,1,99999999)*(1 if action=='add' else -1)
+        title=f'Корректировка {delta:+} TC'
+        if delta<0:
+            reserved=db.one("SELECT COALESCE(SUM(-delta),0) n FROM orders WHERE uuid=? AND status IN ('queued','running','review') AND delta<0",u['uuid'])['n']
+            need((u['balance'] or 0)>=reserved-delta,'Недостаточно свободных TC. Обновите профиль.')
+    elif action=='gift':
+        i=number(argument)
+        b=db.price(u,i)
+        data.update(b,cost=0,promo='',pct=0)
+        title='Выдать бесплатно · '+db.get('goods',i)['name']
+    elif action=='take':
+        o=db.one("SELECT * FROM orders WHERE id=? AND tg=? AND uuid=? AND status='done' AND kind IN ('buy','gift')",argument,uid,u['uuid'])
+        need(o and not db.get('taken',argument))
+        b=json.loads(o['data'] or '{}')
+        need(isinstance(b,dict) and (b.get('target') in RANKS or b.get('command') in COMMANDS))
+        data.update(source=argument,target=b.get('target',''),command=b.get('command',''),days=b.get('days',0))
+        title='Изъять без возврата TC · '+o['title']
+    else:raise Denied('Неизвестное действие')
+    if v!='confirm':
+        k=key()
+        db.put('adminConfirm',t,dict(key=k,tg=uid,uuid=u['uuid'],action=action,argument=argument,data=data),180)
+        return card('admin',f'{label}\n{title}\nПодтвердить действие?', [row(('✓ Подтвердить','a:confirm:'+k)),go])
+    need(pending['data']==data,'Товар изменился.')
+    db.pop('adminConfirm',t)
+    if action in ('lock','unlock'):
+        db.put('blocked',uid,action=='lock')
+        db.q("UPDATE users SET state='' WHERE tg=?",uid)
+        if u['uuid']:
+            for bucket in ('gate','reset'):db.pop(bucket,u['uuid'])
+        db.notify(uid,'⛔ Доступ заблокирован. Для связи используйте /support.' if action=='lock' else '✓ Доступ восстановлен. /start')
+        result='✓ Сохранено'
+    else:
+        order=db.order(u,'adjust' if delta else action,title,delta,data)
+        if action=='take':db.put('taken',argument,order)
+        result='⏳ В очереди · '+order
+    db.log(t,'account-'+action,[uid,u['uuid'],argument,result])
+    return card('admin',result,[go,back])
+
 def panel(db,t,a,text='',photo=''):
     need(t in db.admins,'Доступ закрыт.')
     db.log(t,'admin',a)
     _,v,w,z=(a.split(':',3)+['','',''])[:4]
     back=row(('‹ Управление','a'))
+    if v in ('users','find','user','add','sub','gifts','takes','gift','take','lock','unlock','confirm','stars'):
+        return account(db,t,v,w,z)
     if not v:
         s=db.one("SELECT COUNT(*) n,COALESCE(-SUM(delta),0) tc FROM orders WHERE kind='buy' AND status='done'")
         return card('admin',f"✦ Управление TwixRPG\nПокупок · {s['n']} / {s['tc']} TC",[
+            row(('👥 Аккаунты','a:users'),('⭐ Выключить Stars' if db.live else '⭐ Включить Stars','a:stars:'+str(int(not db.live)))),
             row(('Каталог','a:list'),('Новый товар','a:goods')),row(('Категория','a:cat'),('Промокод','a:coupon')),
             row(('Баланс','a:adjust'),('Все заказы','sales:0')),row(('Рассылка','a:draft'),('Журнал','a:logs'))])
     if v=='list':
@@ -76,6 +185,14 @@ def admin_input(db,t,a,text,photo):
     _,v,w,z=(a.split(':',3)+['','',''])[:4]
     db.log(t,'admin-input',[a,text,photo])
     rows=[row(('Управление','a'))]
+    if v=='find':
+        user=db.user(int(text)) if re.fullmatch('[0-9]{1,16}',text) else {}
+        if not user:
+            matches=list(db.q("SELECT tg FROM users WHERE uuid=? OR nick=? COLLATE NOCASE LIMIT 2",text.lower(),text))
+            need(len(matches)==1,'Уточните Telegram ID или UUID.')
+            user=matches[0]
+        return account(db,t,'user',str(user['tg']),'')
+    if v in ('add','sub'):return account(db,t,v,w,str(number(text,1,99999999)))
     if v=='field':
         db.edit(w,z,'tg:'+photo if z=='image' and photo else text)
         if not db.get('goods',w)['deleted']:rows.insert(0,row(('К товару','a:item:'+w)))
@@ -130,6 +247,11 @@ def screen(db,u,a,text='',photo=''):
     t=u['tg'];id=u['uuid'];state=u['state']
     def ask(s):db.q('UPDATE users SET state=? WHERE tg=?',s,t)
     ask('')
+    if t in db.admins and not a.startswith('a:confirm:'):db.pop('adminConfirm',t)
+    if db.blocked(t):
+        if a=='help' or (not a and text in ('/support','/paysupport')):a='help'
+        elif not a and state=='support' and not text.startswith('/'):return ticket(db,t,state,text,photo)
+        else:return card('help','⛔ Аккаунт заблокирован.',[row(('Поддержка','help'))],False)
     if not a:
         cmd=text.split(' ',1)[0].split('@')[0]
         if cmd in ['/start','/menu','/cancel']:a='home'
@@ -209,9 +331,10 @@ def screen(db,u,a,text='',photo=''):
     if name=='tops':return card(v or 'ranks',chart(db,u,v) if v else '🏆 Рейтинги TwixRPG',[row((label,'tops:'+k)) for k,label in TOP.items()])
     if name=='promo':ask('promo');return card('coins','Отправьте промокод. Применится большая скидка.')
     if name=='coins':
+        if not db.live:return card('coins','⭐ Пополнение временно отключено.',[row(('Связаться с поддержкой','help'))])
         rows=[row((f'{n} ⭐','invoice:'+str(n))) for n in [50,100,250,500,1000]]
         rows.append(row(('Своя сумма','amount'),('Связаться с поддержкой','help')))
-        return card('coins',f'💎 TwixCoin · Telegram Stars\n1 ⭐ = {db.rate} TC\n500 ⭐ · +5%   /   1000 ⭐ · +10%'+('' if db.live else '\nПлатежи отключены для проверки.'),rows)
+        return card('coins',f'💎 TwixCoin · Telegram Stars\n1 ⭐ = {db.rate} TC\n500 ⭐ · +5%   /   1000 ⭐ · +10%',rows)
     if name=='amount':ask('amount');return card('coins','Введите количество звёзд от 1 до 10000.')
     if name=='invoice':
         n=number(v,1,10000);coins=n*db.rate*(110 if n>=1000 else 105 if n>=500 else 100)//100
@@ -296,4 +419,5 @@ def process(db,event):
     if a.startswith('secure:') and '/twixreset' in view[1]:
         return (t,view)
     db.q("UPDATE outbox SET status='skip',params='{}' WHERE method='panel' AND status='new' AND dest=?",t)
-    db.send(t,dict(view=view),'panel',4)
+    fresh=not cb and text.split(' ',1)[0].split('@')[0]=='/start'
+    db.send(t,dict(view=view),'startPanel' if fresh else 'panel',4)

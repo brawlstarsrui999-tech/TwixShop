@@ -55,7 +55,6 @@ class DB:
         """)
         self.admins={int(x) for x in os.getenv('ADMIN_IDS','').split(',') if x.strip()}
         self.support=int(os.getenv('SUPPORT_ID','0'))
-        self.live=os.getenv('STARS_MODE','off')=='live'
         self.mandatory=os.getenv('REQUIRE_2FA','0')=='1'
         self.rate=number(os.getenv('TC_RATE','1'),1,1000)
         with self.tx():
@@ -86,6 +85,11 @@ class DB:
         if self.get(b,k) is not None:return False
         self.put(b,k,1,ttl);return True
     def log(self,t,a,data=None):self.q('INSERT INTO audit(actor,action,details) VALUES(?,?,?)',t,a,js(data))
+    @property
+    def live(self):return self.get('system','stars',True) is True
+    @live.setter
+    def live(self,value):self.put('system','stars',bool(value))
+    def blocked(self,t):return t not in self.admins and bool(self.get('blocked',t))
     def user(self,t):return self.one("SELECT * FROM users WHERE tg=?",t)
     def player(self,id):return self.one("SELECT * FROM users WHERE uuid=?",id)
     def send(self,t,p,method='sendMessage',priority=1,tag=None):
@@ -113,7 +117,7 @@ class DB:
         o=self.one("SELECT * FROM orders WHERE id=? AND tg=? AND kind='credit'",k,t)
         match=o and o['uuid']==self.user(t).get('uuid') and p.get('currency')=='XTR' and o['stars']==p.get('total_amount') and o['stars']>0
         if not paid:
-            if not self.live or not match or now()-o['created']>1800:return False
+            if not self.live or self.blocked(t) or not match or now()-o['created']>1800:return False
             if o['status']=='checkout':return self.get('checkout',k)==p.get('id')
             if o['status']!='invoice' or not p.get('id'):return False
             self.put('checkout',k,p['id'],1800)
@@ -142,6 +146,7 @@ class DB:
         pct=p['percent'] if promo else g['discount']
         return dict(cost=(base*(100-pct)+99)//100,expected=r,product=i,promo=u['promo'] if promo else '',revision=digest(js(g)),command=g['command'],target=g['target'],days=g['days'],pct=pct)
     def buy(self,u,k):
+        need(not self.blocked(u['tg']))
         t=u['tg'];offer=self.get('quote',t)
         need(offer and offer['id']==k,'Счёт закрыт.')
         b=self.price(u,offer['body']['product'])

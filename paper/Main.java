@@ -73,7 +73,7 @@ public final class Main extends Bridge {
     }
     String field(JsonObject o,String k){return o.has(k)?o.get(k).getAsString():"";}
     void poll()throws Exception{
-        var j=send("poll");
+        var j=send("poll","inventory",1);
         if(j.has("guards")){
             Set<UUID> latest=new HashSet<>();
             for(var e:j.getAsJsonArray("guards"))latest.add(UUID.fromString(e.getAsString()));
@@ -87,14 +87,69 @@ public final class Main extends Bridge {
         String result=field(j,"kind").equals("sync")?"done":execute(j,id,u,dir.resolve(key));
         send("report","uuid",id,"id",key,"status",result,"rank",rank(u),"balance",game(()->pp.look(id)));
     }
+    String take(JsonObject j,UUID id,User u,Path file)throws Exception{
+        String group=field(j,"target"),cmd=field(j,"command"),source=field(j,"source");
+        if(!source.matches("[0-9a-f]{24}")||j.get("delta").getAsInt()!=0)return "failed";
+        if(!group.isEmpty()){
+            if(!ranks.contains(group)||!cmd.isEmpty())return "failed";
+            boolean temporary=j.get("days").getAsInt()>0;
+            Path stamp=dir.resolve(source+".expiry");
+            if(temporary&&!Files.exists(stamp))return "failed";
+            for(var n:u.getNodes(NodeType.INHERITANCE)){
+                if(!n.getValue()||n.hasExpired()||!n.getContexts().isEmpty()
+                   ||!group.equals(n.getGroupName())||n.hasExpiry()!=temporary)continue;
+                if(temporary&&n.getExpiry().getEpochSecond()!=Long.parseLong(Files.readString(stamp)))continue;
+                mark(file,"revoking");
+                if(!u.data().remove(n).wasSuccessful())return "review";
+                lp.getUserManager().saveUser(u).get(12,TimeUnit.SECONDS);
+                return "done";
+            }
+            return "failed";
+        }
+        if(!commands.contains(cmd))return "failed";
+        if(!game(()->Bukkit.getPlayer(id)!=null))return "wait";
+        mark(file,"revoking");
+        return game(()->{
+            Player p=Bukkit.getPlayer(id);
+            if(p==null)return "wait";
+            var inv=p.getInventory();
+            if(cmd.equals("minecraft:experience add {player} 5 levels")){
+                if(p.getLevel()<5)return "failed";
+                p.giveExpLevels(-5);
+                return "done";
+            }
+            if(cmd.equals("minecraft:give {player} minecraft:amethyst_shard 16")){
+                var stack=new org.bukkit.inventory.ItemStack(Material.AMETHYST_SHARD,16);
+                if(!inv.containsAtLeast(stack,16))return "failed";
+                return inv.removeItem(stack).isEmpty()?"done":"review";
+            }
+            if(cmd.equals("spawnerpickaxe:givespawnerpick {player}")){
+                for(int slot=0;slot<inv.getSize();slot++){
+                    var item=inv.getItem(slot);
+                    if(item!=null&&item.hasItemMeta()&&source.equals(item.getItemMeta()
+                         .getPersistentDataContainer().get(new NamespacedKey(this,"issued"),PersistentDataType.STRING))){
+                        inv.setItem(slot,null);
+                        return "done";
+                    }
+                }
+            }
+            return "failed";
+        });
+    }
     String execute(JsonObject j,UUID id,User u,Path file)throws Exception{
         String s=Files.notExists(file)?"new":Files.readString(file);
         if(Set.of("failed","done","review").contains(s))return s;
         if(!Set.of("new","charged").contains(s))return "review";
         String group=field(j,"target"),cmd=field(j,"command");
         int delta=j.get("delta").getAsInt();
-        boolean buy="buy".equals(field(j,"kind"));
-        if(buy&&delta>=0)return "review";
+        String kind=field(j,"kind");
+        if(kind.equals("take")){
+            String result=take(j,id,u,file);
+            mark(file,result.equals("wait")?"new":result);
+            return result;
+        }
+        boolean gift=kind.equals("gift"),buy=gift||kind.equals("buy");
+        if(gift?delta!=0:buy?delta>=0:!Set.of("credit","adjust","bonus").contains(kind))return "review";
         if(buy&&!group.isEmpty()){
             if(!ranks.contains(group)||lp.getGroupManager().getGroup(group)==null||!rank(u).equals(field(j,"expected"))
                 ||ranks.indexOf(group)<=ranks.indexOf(rank(u).replace("~","")))return s.equals("new")?"failed":"review";
@@ -102,7 +157,7 @@ public final class Main extends Bridge {
             if(!commands.contains(cmd)||!game(()->Bukkit.getCommandMap().getCommand(cmd.split(" ")[0])!=null))return s.equals("new")?"failed":"review";
             if(!game(()->available(id)))return "wait";
         }
-        if(s.equals("new")){
+        if(s.equals("new")&&!gift){
             mark(file,"changing");
             String status=game(()->{
                 int b=pp.look(id);
@@ -119,7 +174,11 @@ public final class Main extends Bridge {
         if(!group.isEmpty()){
             var n=InheritanceNode.builder(group);
             int days=j.get("days").getAsInt();
-            if(days>0)n.expiry(Instant.now().plus(Duration.ofDays(days)));
+            if(days>0){
+                var expiry=Instant.now().plus(Duration.ofDays(days));
+                mark(dir.resolve(field(j,"id")+".expiry"),Long.toString(expiry.getEpochSecond()));
+                n.expiry(expiry);
+            }
             if(rank(u).equals(field(j,"expected"))&&u.data().add(n.build()).wasSuccessful()){
                 lp.getUserManager().saveUser(u).get(12,TimeUnit.SECONDS);
                 result="done";
@@ -131,7 +190,13 @@ public final class Main extends Bridge {
             int slot=p.getInventory().firstEmpty(),level=p.getLevel(),before=shards(p);
             if(!Bukkit.dispatchCommand(Bukkit.getConsoleSender(),cmd.replace("{player}",p.getName())
               .replace("{uuid}",id.toString()).replace("{order}",field(j,"id"))))return "review";
-            if(cmd.startsWith("spawnerpickaxe:")&&p.getInventory().getItem(slot)==null)return "review";
+            if(cmd.startsWith("spawnerpickaxe:")){
+                var pick=p.getInventory().getItem(slot);
+                if(pick==null||!pick.getType().name().endsWith("_PICKAXE"))return "review";
+                var meta=pick.getItemMeta();
+                meta.getPersistentDataContainer().set(new NamespacedKey(this,"issued"),PersistentDataType.STRING,field(j,"id"));
+                if(!pick.setItemMeta(meta))return "review";
+            }
             if(cmd.equals("minecraft:experience add {player} 5 levels")&&p.getLevel()!=level+5)return "review";
             if(cmd.equals("minecraft:give {player} minecraft:amethyst_shard 16")&&shards(p)!=before+16)return "review";
             return "done";

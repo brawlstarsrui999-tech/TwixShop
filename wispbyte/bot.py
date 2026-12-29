@@ -36,9 +36,9 @@ class Telegram:
         if img in self.cache:return self.cache[img]
         f=ROOT/'assets'/(img+'.png')
         return f.read_bytes() if f.is_file() else None
-    async def panel(self,t,view):
+    async def panel(self,t,view,fresh=False):
         img,caption,rows=view
-        panel=self.db.user(t)['panel']
+        panel=None if fresh else self.db.user(t)['panel']
         opts=dict(chat_id=t,reply_markup=dict(inline_keyboard=rows))
         photo=self.media(img)
         for attempt in range(3):
@@ -81,7 +81,8 @@ class Telegram:
     async def deliver(self,o):
         t=o['dest'];method=o['method'];p=json.loads(o['params'])
         if p.pop('_buyer',False) and not self.db.user(t).get('buyer'):return 'skip'
-        if method=='panel':await self.panel(t,p['view']);return 'sent'
+        if method=='sendInvoice' and (not self.db.live or self.db.blocked(t)):return 'skip'
+        if method in ('panel','startPanel'):await self.panel(t,p['view'],method=='startPanel');return 'sent'
         if method=='buyer':
             photo=self.media('buyer');method='sendMessage'
             if photo:method='sendPhoto';p.update(photo=photo,caption=p.pop('text'))

@@ -22,7 +22,7 @@ async def fake(self,method,**params):
     if method=='getMe':return dict(id=123,username='test')
     if method=='getWebhookInfo':return dict(url='')
     assert method=='getUpdates'
-    assert not self.db.live and not self.db.mandatory
+    assert self.db.live and not self.db.mandatory
     assert bot.port()==9833
     if sys.argv[1]=='first':self.db.put('fixture','persistent',42)
     else:assert self.db.get('fixture','persistent')==42
