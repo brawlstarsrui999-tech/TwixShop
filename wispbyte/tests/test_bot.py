@@ -38,6 +38,19 @@ class Suite(unittest.TestCase):
         return c
     def restart(self):
         self.d.conn.close();self.d=DB(self.path)
+    def test_link_hint(self):
+        d=self.d
+        d.bot_name='TwixFixtureBot'
+        gate=dict(op='gate',uuid=U,sid='join',nick='Void')
+        main=dict(op='linkHint',uuid=U)
+        self.assertEqual(lobby(d,gate)['linkBot'],d.bot_name)
+        self.assertEqual(backend(d,main)['linkBot'],d.bot_name)
+        self.link()
+        self.assertNotIn('linkBot',lobby(d,gate))
+        self.assertFalse(backend(d,main))
+        self.restart()
+        self.assertFalse(backend(self.d,main))
+
     def test_link_replay(self):
         c=self.link()
         self.msg('/start',2);self.click('me',2);self.msg(c,2)

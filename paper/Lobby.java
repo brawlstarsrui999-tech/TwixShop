@@ -17,6 +17,7 @@ import io.papermc.paper.registry.data.dialog.type.*;
 
 public final class Lobby extends Bridge {
     private final Map<UUID,String> sessions=new HashMap<>();
+    private final Set<UUID> reminded=new HashSet<>();
     private final Set<UUID> pending=new HashSet<>();
     private final Map<UUID,Long> cooldown=new HashMap<>();
     private ClassLoader loader;
@@ -38,10 +39,13 @@ public final class Lobby extends Bridge {
                 String nick=p.getName();
                 async(()->{
                     try{
-                        int state=send("gate","uuid",id,"sid",sid,"nick",nick).get("state").getAsInt();
+                        var reply=send("gate","uuid",id,"sid",sid,"nick",nick);
+                        int state=reply.get("state").getAsInt();
                         sync(()->{
                             if(!sid.equals(sessions.get(id)))return;
+                            if(state>=0&&reply.has("linkBot")&&reminded.add(id))remind(p,reply,true);
                             if(state<0)p.kickPlayer("Вход отклонён или время истекло");
+                            else if(state==0&&reply.has("linkBot"))p.sendActionBar(Component.text("✦ Привяжите Telegram через /twixlink"));
                             else if(state==0)p.sendActionBar(Component.text("✦ Подтвердите вход в Telegram"));
                             else p.sendActionBar(Component.text("✦ Вход подтверждён"));
                         });
@@ -51,6 +55,7 @@ public final class Lobby extends Bridge {
         },30,60);
     }
     void clear(UUID id){
+        reminded.remove(id);
         String sid=sessions.remove(id);
         if(sid!=null)async(()->send("leave","uuid",id,"sid",sid));
     }

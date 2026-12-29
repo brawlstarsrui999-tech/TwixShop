@@ -46,6 +46,17 @@ public final class Main extends Bridge {
         Bukkit.getScheduler().runTaskTimer(this,this::markets,100,1200);
         Bukkit.getScheduler().runTaskTimer(this,this::players,160,6000);
     }
+    @EventHandler public void joined(PlayerJoinEvent event){
+        Player player=event.getPlayer();
+        UUID id=player.getUniqueId();
+        Bukkit.getScheduler().runTaskLater(this,()->{
+            if(!player.isOnline())return;
+            async(()->{
+                var reply=send("linkHint","uuid",id);
+                if(reply.has("linkBot"))sync(()->remind(player,reply,false));
+            });
+        },40L);
+    }
     @EventHandler(priority=EventPriority.HIGHEST) public void login(AsyncPlayerPreLoginEvent e){
         boolean pass=false;
         try{pass=send("admit","uuid",e.getUniqueId()).has("ok");}catch(Exception ignored){}

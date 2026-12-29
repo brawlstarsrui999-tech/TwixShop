@@ -4,7 +4,7 @@ from aiohttp import web
 from storage import now,js,digest,key,otp,row,number,Denied
 
 LOBBY={'health','gate','leave','redeem','link'}
-MAIN={'catalog','consoleResult','health','poll','report','admit','buyer','stats','clans','chest'}
+MAIN={'linkHint','catalog','consoleResult','health','poll','report','admit','buyer','stats','clans','chest'}
 
 def decide(db,u,k,allow):
     id=u['uuid'];g=db.get('gate',id)
@@ -13,6 +13,9 @@ def decide(db,u,k,allow):
     db.put('gate',id,g,90)
     db.log(u['tg'],'admission',allow)
     return True
+
+def hint(db,user):
+    return {} if user else {'linkBot':getattr(db,'bot_name','')}
 
 def lobby(db,d):
     op=d['op'];id=d['uuid'];u=db.player(id);g=db.get('gate',id)
@@ -34,7 +37,7 @@ def lobby(db,d):
         return {}
     if not sid or db.get('closed',sid):return {'state':-1}
     if u and u['nick']!=d['nick']:db.q('UPDATE users SET nick=? WHERE uuid=?',d['nick'],id)
-    if db.mandatory and not u.get('factor'):return {'state':0}
+    if db.mandatory and not u.get('factor'):return {'state':0,**hint(db,u)}
     if not g or g['sid']!=sid:
         if g:db.put('closed',g['sid'],1,180)
         k=key();g={'key':k,'state':0 if u.get('factor') else 1,'sid':sid,'until':now()+90}
@@ -43,7 +46,7 @@ def lobby(db,d):
             else:db.notify(u['tg'],'🔐 Вход в TwixRPG · '+d['nick']+'\nПодтвердите в течение 90 секунд только свой вход.',[row(('Разрешить','allow:'+k),('Отклонить','deny:'+k))],10)
     if not g['state'] and g['until']<=now():g['state']=-1
     db.put('gate',id,g,10 if g['state']==1 else 120)
-    return {'state':g['state']}
+    return {'state':g['state'],**hint(db,u)}
 
 def catalog(db,d):
     groups=d['groups'];rules=d['rules']
@@ -121,6 +124,7 @@ def report(db,d):
 
 def backend(db,d):
     op=d['op'];id=d.get('uuid')
+    if op=='linkHint':return hint(db,db.player(id))
     if op=='admit':
         u=db.player(id)
         if u and db.blocked(u['tg']):return {}
@@ -177,7 +181,7 @@ def app(db,keys):
         try:
             d=json.loads(raw)
             if not isinstance(d,dict) or d.get('op') not in (LOBBY if role=='lobby' else MAIN):raise web.HTTPForbidden()
-            if d['op'] in (LOBBY-{'health'})|{'report','admit','chest'} and str(uuid.UUID(d['uuid']))!=d['uuid']:raise ValueError
+            if d['op'] in (LOBBY-{'health'})|{'report','admit','chest','linkHint'} and str(uuid.UUID(d['uuid']))!=d['uuid']:raise ValueError
             with db.tx():
                 if not db.once('nonce',n,120):raise web.HTTPConflict()
                 if d['op']=='poll' and d.get('protocol')!=3:

@@ -149,6 +149,7 @@ async def main():
         async with aiohttp.ClientSession() as session:
             tg=Telegram(db,session,token)
             me=await tg.call('getMe')
+            db.bot_name=me['username']
             if db.get('system','bot',me['id'])!=me['id']:raise RuntimeError('База закреплена за другим ботом')
             db.put('system','bot',me['id'])
             if (await tg.call('getWebhookInfo'))['url']:
