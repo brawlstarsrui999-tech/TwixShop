@@ -1,0 +1,193 @@
+import unittest, tempfile, os, json, uuid, asyncio, ssl, subprocess, sqlite3, threading, concurrent.futures
+from unittest.mock import patch
+from pathlib import Path
+import aiohttp
+from aiohttp.test_utils import TestServer
+from storage import DB,now,Denied
+from bridge import mac,app,tls,backend,lobby,decide
+from ui import process,chart
+from bot import Telegram,port,APIError
+
+U=str(uuid.uuid4())
+class Suite(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path=Path(self.tmp.name)/'db'
+        env=patch.dict(os.environ,dict(ADMIN_IDS='8,9',SUPPORT_ID='9',STARS_MODE='off',REQUIRE_2FA='0'))
+        env.start();self.addCleanup(env.stop)
+        self.d=DB(self.path)
+        self.seq=0
+        self.msg('/start')
+    def tearDown(self):self.d.conn.close()
+    def event(self,e):
+        self.seq+=1
+        with self.d.tx():return process(self.d,dict(update_id=self.seq,**e))
+    def msg(self,s,t=1,photo=None):
+        self.event({'message':{'from':{'id':t},'chat':{'id':t,'type':'private'},'text':s,'photo':photo}})
+    def click(self,a,t=1):
+        return self.event({'callback_query':{'id':'query','from':{'id':t},'message':{'chat':{'id':t,'type':'private'}},'data':a}})
+    def link(self):
+        c=lobby(self.d,dict(op='link',nick='Void',uuid=U))['code']
+        self.click('me');self.msg(c)
+        self.assertEqual(self.d.user(1)['uuid'],U)
+        o=backend(self.d,dict(op='poll'))
+        backend(self.d,dict(op='report',id=o['id'],uuid=U,balance=500,rank='default',status='done'))
+        return c
+    def restart(self):
+        self.d.conn.close();self.d=DB(self.path)
+    def test_link_replay(self):
+        c=self.link()
+        self.msg('/start',2);self.click('me',2);self.msg(c,2)
+        self.assertIsNone(self.d.user(2)['uuid'])
+        self.restart();self.assertEqual(self.d.user(1)['balance'],500)
+    def test_factor(self):
+        self.link();d=self.d
+        self.assertFalse(d.mandatory)
+        for _ in range(3):
+            self.click('factor');k=d.get('security',1)[0];self.click('secure:'+k)
+        self.assertTrue(d.user(1)['factor'])
+        self.assertEqual(d.q("SELECT COUNT(*) FROM orders WHERE kind='bonus' AND delta=10").fetchone()[0],1)
+        g=dict(op='gate',uuid=U,sid='one',nick='Void')
+        enter=dict(op='admit',uuid=U)
+        self.assertEqual(lobby(d,g)['state'],0);self.assertFalse(backend(d,enter))
+        k=d.get('gate',U)['key']
+        self.assertFalse(decide(d,{'uuid':'another'},k,True))
+        self.click('allow:'+k)
+        self.assertTrue(backend(d,enter)['ok']);self.assertFalse(backend(d,enter))
+        self.assertEqual(lobby(d,g)['state'],-1)
+    def test_deny_and_reset(self):
+        self.link();d=self.d;d.factor(d.user(1),True)
+        g=dict(op='gate',uuid=U,sid='sid',nick='Void')
+        lobby(d,g);self.click('deny:'+d.get('gate',U)['key'])
+        self.assertEqual(lobby(d,g)['state'],-1)
+        self.click('reset');v=self.click('secure:'+d.get('security',1)[0])
+        c=v[1][1].split(' · ')[1].splitlines()[0]
+        self.assertNotIn(c,' '.join(d.conn.iterdump()))
+        r=dict(op='redeem',uuid=U,code=c)
+        self.assertTrue(lobby(d,r));d.pop('reset_try',U);self.assertFalse(lobby(d,r))
+    def test_stars(self):
+        self.link();d=self.d
+        self.assertFalse(d.live)
+        self.click('invoice:500')
+        k=d.one("SELECT id FROM orders WHERE kind='credit'")['id']
+        self.click('pay:'+k);self.assertFalse(d.one("SELECT * FROM outbox WHERE method='sendInvoice'"))
+        d.live=True;self.click('pay:'+k)
+        self.assertEqual(json.loads(d.one("SELECT * FROM outbox WHERE method='sendInvoice'")['params'])['currency'],'XTR')
+        p=dict(currency='XTR',total_amount=500,invoice_payload=k,telegram_payment_charge_id='fixture',id='q')
+        self.assertFalse(d.payment(2,p,False))
+        self.assertFalse(d.payment(1,dict(p,total_amount=1),False))
+        self.assertFalse(d.payment(1,dict(p,currency='RUB'),False))
+        self.event({'pre_checkout_query':{**p,'from':{'id':1}}})
+        self.assertNotIn('id',backend(d,dict(op='poll')))
+        e={'message':{'from':{'id':1},'chat':{'type':'private','id':1},'successful_payment':p}}
+        self.event(e);self.restart();self.event(e)
+        d=self.d;j=backend(d,dict(op='poll'))
+        self.assertEqual((j['delta'],j['uuid']),(525,U))
+        self.assertFalse(d.payment(1,dict(p,telegram_payment_charge_id='other'),True))
+        self.assertTrue(d.one('SELECT * FROM incidents'))
+        self.assertFalse(d.payment(1,p,True))
+        self.assertNotIn('id',backend(d,dict(op='poll')))
+        self.assertEqual(d.user(1)['balance'],500)
+        r=dict(op='report',uuid=U,id=k,balance=1025,rank='default',status='done')
+        backend(d,r);backend(d,r);self.event(e)
+        self.assertEqual(d.user(1)['balance'],1025)
+        self.assertNotIn('id',backend(d,dict(op='poll')))
+    def test_concurrent_receipt(self):
+        self.link();d=self.d;d.live=True
+        k=d.order(d.user(1),'credit','XTR',50,status='invoice',stars=50)
+        p=dict(currency='XTR',total_amount=50,invoice_payload=k,telegram_payment_charge_id='charge',id='x')
+        self.assertTrue(d.payment(1,p,False))
+        barrier=threading.Barrier(2)
+        def process_payment(_):
+            local=DB(self.path)
+            try:
+                barrier.wait(timeout=5)
+                with local.tx():return local.payment(1,p,True)
+            finally:local.conn.close()
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:self.assertEqual(sum(pool.map(process_payment,range(2))),1)
+    def test_shop(self):
+        self.link();d=self.d
+        self.msg('/admin',8);self.click('a:coupon',8);self.msg('VOID 20 5',8)
+        self.click('promo');self.msg('VOID');self.click('buy:9')
+        k=d.get('quote',1)['id']
+        self.click('confirm:'+k);self.click('confirm:'+k)
+        j=backend(d,dict(op='poll'))
+        self.assertEqual(j['delta'],-12)
+        self.restart();d=self.d;d.q("UPDATE orders SET ready=0")
+        self.assertEqual(j,backend(d,dict(op='poll')))
+        backend(d,dict(op='report',status='wait',id=j['id'],uuid=U,balance=500,rank='iron'))
+        self.assertEqual(d.price(d.user(1),4)['cost'],225)
+        self.assertEqual(d.price(d.user(1),7)['days'],30)
+        with self.assertRaises(Denied):d.price(d.user(1),1)
+    def test_admin(self):
+        self.click('a:adjust');self.assertFalse(self.d.user(1)['state'])
+        self.msg('/admin',8);self.click('a:goods',8);self.msg('Void',8)
+        self.click('a:field:11:price',8);self.msg('55',8)
+        self.assertEqual(self.d.get('goods',11)['price'],55)
+        with self.assertRaises(Denied):self.d.edit(11,'command','op {player}')
+        self.click('a:draft',8);self.msg('Новости\n---\nСайт | https://example.org',8,[{'file_id':'photo'}])
+        cmd='a:send:'+self.d.get('draft',8)['id'];self.click(cmd,8);self.restart();self.click(cmd,8)
+        self.assertEqual(self.d.q("SELECT count(*) FROM outbox WHERE method='sendPhoto'").fetchone()[0],2)
+    def test_support(self):
+        self.click('help');self.msg('Test',photo=[{'file_id':'img'}])
+        k=self.d.one("SELECT k FROM records WHERE bucket='ticket'")['k']
+        self.msg('/admin',9);self.click('reply:'+k,9);self.msg('Ответ',9)
+        self.assertEqual(self.d.get('ticket',k)['status'],'answered')
+        self.click('close:'+k,9);self.assertEqual(self.d.get('ticket',k)['status'],'closed')
+    def test_stats_buyer_chest(self):
+        self.link();d=self.d;u=d.user(1)
+        backend(d,dict(op='stats',rows=[[U,'Void',10,3600,2]]))
+        backend(d,dict(op='clans',rows=[['a','Twix',80,[U]]]))
+        for c in ['clan','kills','money','time']:self.assertIn('место · 1',chart(d,u,c))
+        self.click('buyer')
+        for epoch in [1,2,2]:backend(d,dict(op='buyer',rows={'a':['stone',5,3]},epoch=epoch))
+        self.assertEqual(d.q("SELECT COUNT(*) FROM outbox WHERE method='buyer'").fetchone()[0],1)
+        d.factor(u,True)
+        for _ in range(2):backend(d,dict(op='chest',uuid=U,nick='Alex',loc='world 1 2 3'))
+        self.assertEqual(d.q("SELECT COUNT(*) FROM outbox WHERE params LIKE '%Alex%'").fetchone()[0],1)
+    def test_https(self):
+        async def run():
+            f=Path(self.tmp.name);cert=str(f/'cert.pem');priv=str(f/'key.pem')
+            subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-keyout',priv,'-out',cert],check=True,capture_output=True)
+            keys={'main':os.urandom(32).hex(),'lobby':os.urandom(32).hex()}
+            with patch.dict(os.environ,TLS_CERT=cert,TLS_KEY=priv,TWIX_PORT='31025'):
+                self.assertEqual(port(),31025)
+                server=TestServer(app(self.d,keys))
+                await server.start_server(ssl=tls())
+            try:
+                url=server.make_url('/bridge.php');self.assertEqual(url.scheme,'https')
+                trusted=ssl.create_default_context(cafile=cert)
+                async with aiohttp.ClientSession() as s:
+                    with self.assertRaises(aiohttp.ClientConnectorCertificateError):await s.post(url)
+                    async def send(role,body,expect,age=0,signas=None):
+                        ts=str(now()-age);n=str(uuid.uuid4())
+                        sig=mac(keys[signas or role],role+'\n'+ts+'\n'+n,body)
+                        h={'X-Role':role,'X-Time':ts,'X-Nonce':n,'X-Mac':sig}
+                        async with s.post(url,data=body,headers=h,ssl=trusted) as r:
+                            self.assertEqual(r.status,expect)
+                            if expect==200:self.assertEqual(r.headers['X-Mac'],mac(keys[role],'response\n'+n,await r.read()))
+                        if expect==200:
+                            async with s.post(url,data=body,headers=h,ssl=trusted) as retry:self.assertEqual(retry.status,409)
+                    await send('main',b'{"op":"poll"}',200)
+                    await send('main',b'{"op":"poll"}',401,60)
+                    await send('main',b'{"op":"poll"}',401,signas='lobby')
+                    await send('lobby',b'{"op":"poll"}',403)
+                    await send('lobby',json.dumps(dict(op='link',uuid=U,nick='Test')).encode(),200)
+            finally:await server.close()
+        asyncio.run(run())
+    def test_delivery(self):
+        class Fake(Telegram):
+            attempts=0
+            async def call(self,m,**kw):
+                self.attempts+=1
+                if self.attempts==1:raise APIError(429,delay=1)
+                return dict(message_id=55)
+        async def run():
+            d=self.d;tg=Fake(d,None,'')
+            await tg.drain_one();self.assertTrue(d.get('system','pause'))
+            d.pop('system','pause');d.q('UPDATE outbox SET due=0')
+            await tg.drain_one();self.assertEqual(d.user(1)['panel'],55)
+            d.send(1,{'text':'x'});d.q("UPDATE outbox SET status='sending' WHERE status='new'")
+            self.restart();self.assertTrue(self.d.one("SELECT * FROM outbox WHERE status='review'"))
+        asyncio.run(run())
