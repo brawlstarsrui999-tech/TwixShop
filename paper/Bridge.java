@@ -41,20 +41,20 @@ public abstract class Bridge extends JavaPlugin implements Listener {
         // Keep Main's pre-login gate registered even when configuration is invalid.
         Bukkit.getPluginManager().registerEvents(this,this);
     }
+    static net.kyori.adventure.text.Component botLink(){
+        return net.kyori.adventure.text.Component.text("@twix_official_bot",net.kyori.adventure.text.format.TextColor.color(0xDA9CFF))
+            .decorate(net.kyori.adventure.text.format.TextDecoration.UNDERLINED)
+            .clickEvent(net.kyori.adventure.text.event.ClickEvent.openUrl("https://t.me/twix_official_bot"));
+    }
     void remind(org.bukkit.entity.Player player,JsonObject reply,boolean lobby){
         if(!player.isOnline()||!reply.has("linkBot"))return;
-        String name=reply.get("linkBot").getAsString();
-        var label=net.kyori.adventure.text.Component.text("Telegram-бот TwixRPG",net.kyori.adventure.text.format.TextColor.color(0xDA9CFF));
-        if(name.matches("[a-zA-Z0-9_]{5,32}"))
-            label=net.kyori.adventure.text.Component.text("@"+name,net.kyori.adventure.text.format.TextColor.color(0xDA9CFF))
-                .clickEvent(net.kyori.adventure.text.event.ClickEvent.openUrl("https://t.me/"+name));
         var link=net.kyori.adventure.text.Component.text("/twixlink",net.kyori.adventure.text.format.TextColor.color(0xDA9CFF));
         if(lobby)link=link.clickEvent(net.kyori.adventure.text.event.ClickEvent.suggestCommand("/twixlink"));
         player.sendMessage(net.kyori.adventure.text.Component.text("✦ TwixRPG ",net.kyori.adventure.text.format.TextColor.color(0xAC60FF))
             .append(net.kyori.adventure.text.Component.text("Привяжи аккаунт к Telegram! "+
                 (lobby?"Введи ":"Вернись в лобби и введи "),net.kyori.adventure.text.format.TextColor.color(0xFFFFFF)))
             .append(link).append(net.kyori.adventure.text.Component.text(", затем отправь код в «Личный кабинет» → ",net.kyori.adventure.text.format.TextColor.color(0xFFFFFF)))
-            .append(label));
+            .append(botLink()));
     }
     void sync(Runnable r){Bukkit.getScheduler().runTask(this,r);}
     void async(Runnable r){Bukkit.getScheduler().runTaskAsynchronously(this,r);}

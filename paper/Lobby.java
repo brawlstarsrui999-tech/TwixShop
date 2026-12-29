@@ -67,12 +67,20 @@ public final class Lobby extends Bridge {
         cooldown.put(id,System.currentTimeMillis()+5000);
         if(cmd.getName().equals("twixreset")){reset(p);return true;}
         Object session=call(manager,"getPlayerSession",p);
-        if(session==null||!Boolean.TRUE.equals(call(session,"isLoggedIn"))){p.sendMessage("Сначала войдите через LoginSecurity");return true;}
+        if(session==null||!Boolean.TRUE.equals(call(session,"isLoggedIn"))){p.sendMessage(Component.text("Сначала войдите через LoginSecurity. Затем откройте ").append(botLink()));return true;}
         String nick=p.getName();
         async(()->{
-            var response=send("link","uuid",id,"nick",nick);
-            sync(()->{if(p.isOnline())p.sendMessage(response.has("code")?
-                "§dКод для личного кабинета Telegram (5 минут): §f"+response.get("code").getAsString():"Код недоступен. Проверьте привязку.");});
+            String message;
+            try{
+                var response=send("link","uuid",id,"nick",nick);
+                message=response.has("code")
+                    ?"Код на 5 минут: "+response.get("code").getAsString()+"\nОтправьте его в «Личный кабинет» → "
+                    :"Код недоступен. Проверьте привязку в ";
+            }catch(RuntimeException error){
+                message="Нет связи с ботом. Повторите позже → ";
+            }
+            var answer=Component.text(message).append(botLink());
+            sync(()->{if(p.isOnline())p.sendMessage(answer);});
         });
         return true;
     }
