@@ -1,6 +1,13 @@
 url: https://78.154.103.58:9833/bridge.php
-ranks: [coal, iron, gold, diamond, emerald, netherite]
-commands:
- - 'minecraft:give {player} minecraft:amethyst_shard 16'
- - 'minecraft:experience add {player} 5 levels'
- - 'spawnerpickaxe:givespawnerpick {player}'
+
+# Only trusted Minecraft commands. Use the narrowest safe plugin subcommand.
+# Format: "prefix | exact beginning of the plugin's success message".
+# Unverified custom deliveries require manual review. Do not enable host tools.
+command-rules:
+  - 'list'
+  - 'say'
+  - 'minecraft:give'
+  - 'minecraft:experience add'
+  - 'spawnerpickaxe:givespawnerpick'
+  # - 'kits:kit give | Kit granted'
+  # - 'customitems:items give | Item given'

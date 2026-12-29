@@ -169,6 +169,78 @@ class Suite(unittest.TestCase):
                 with local.tx():return local.payment(1,p,True)
             finally:local.conn.close()
         with concurrent.futures.ThreadPoolExecutor(2) as pool:self.assertEqual(sum(pool.map(process_payment,range(2))),1)
+    def catalog(self):
+        backend(self.d,dict(op='catalog',groups=['iron','diamond','arcane','hero'],rules=['list','kits:kit grant','relics:give']))
+    def apply_preview(self):
+        k=self.d.get('actionPreview',8)['id']
+        self.click('a:apply:'+k,8)
+        return k
+    def test_dynamic_bundle(self):
+        self.link();self.catalog();d=self.d
+        self.click('a:goods',8);self.msg('Arcane',8)
+        self.click('a:field:11:target',8)
+        picker=d.get('groupPicker',8)
+        select=next(k for k,v in picker['choices'].items() if v=='arcane')
+        self.click('a:group:11:'+select,8);self.apply_preview()
+        lines='kits:kit grant {player} void\nrelics:give {uuid} {order}'
+        self.click('a:field:11:command',8);self.msg(lines,8)
+        self.assertFalse(d.get('goods',11)['command'])
+        self.apply_preview()
+        d.edit(11,'days',14);d.edit(11,'price',85);d.edit(11,'active',1)
+        self.click('buy:11')
+        self.click('confirm:'+d.get('quote',1)['id'])
+        poll=dict(op='poll',inventory=1,protocol=3)
+        j=backend(d,poll)
+        self.assertEqual((j['command'],j['target'],j['days'],j['delta']),(lines,'arcane',14,-85))
+        d.q('UPDATE orders SET ready=0')
+        self.assertTrue(backend(d,poll)['reconcile'])
+        backend(d,dict(op='report',uuid=U,id=j['id'],status='review',rank='arcane',balance=415))
+        self.assertNotIn('id',backend(d,poll))
+    def test_rank_prices(self):
+        self.link();self.catalog();d=self.d
+        d.edit(2,'price',91)
+        player=dict(d.user(1),rank_name='iron')
+        self.assertEqual(d.price(player,4)['cost'],209)
+        self.click('a:ranks',8)
+        self.msg('diamond coal iron gold emerald netherite',8)
+        self.apply_preview();self.restart()
+        with self.assertRaises(Denied):self.d.price(player,4)
+        with self.assertRaises(Denied):self.d.edit(2,'target','unknown')
+    def test_console_permissions(self):
+        self.catalog();d=self.d
+        self.click('a:console',1);self.msg('list',1)
+        self.assertFalse(d.get('actionPreview',1))
+        self.click('a:console',8);self.msg('list',8)
+        k=d.get('actionPreview',8)['id']
+        self.click('a:apply:'+k,1)
+        self.assertFalse(d.one('SELECT * FROM console_jobs'))
+        self.apply_preview();self.click('a:apply:'+k,8)
+        self.assertEqual(d.one('SELECT count(*) n FROM console_jobs')['n'],1)
+        poll=dict(op='poll',protocol=3)
+        self.assertEqual(backend(d,poll)['command'],'list')
+        self.restart();d=self.d
+        self.assertNotIn('command',backend(d,poll))
+        self.assertTrue(backend(d,dict(op='consoleResult',id=k,status='done',result='Online 7')))
+        self.assertFalse(backend(d,dict(op='consoleResult',id=k,status='done',result='Online 8')))
+        self.assertTrue(d.one("SELECT * FROM outbox WHERE dest=8 AND params LIKE '%Online 7%'"))
+    def test_no_console_retry(self):
+        self.catalog();d=self.d
+        self.click('a:console',8);self.msg('list',8);k=self.apply_preview()
+        poll=dict(op='poll',protocol=3)
+        self.assertEqual(backend(d,poll)['id'],k)
+        d.q('UPDATE console_jobs SET expires=0')
+        self.assertNotIn('command',backend(d,poll))
+        self.assertEqual(d.one('SELECT status FROM console_jobs')['status'],'review')
+        self.click('a:console',8);self.msg('list',8);self.apply_preview()
+        d.admins.discard(8)
+        self.assertNotIn('command',backend(d,poll))
+    def test_bad_templates(self):
+        self.catalog()
+        for text in ['kits:kit grant {bad}','kits:kit grant {player}\nstop','shell','kits:kit granting test','list secret.key','list .env','list\rlist']:
+            with self.assertRaises(Denied):self.d.edit(1,'command',text)
+        with self.assertRaises(Denied):self.d.templates('list\nlist',True)
+        self.click('a:field:1:command',1);self.msg('list',1)
+        self.assertFalse(self.d.get('goods',1)['command'])
     def test_shop(self):
         self.link();d=self.d
         self.msg('/admin',8);self.click('a:coupon',8);self.msg('VOID 20 5',8)
@@ -238,6 +310,8 @@ class Suite(unittest.TestCase):
                     await send('main',b'{"op":"poll"}',401,60)
                     await send('main',b'{"op":"poll"}',401,signas='lobby')
                     await send('lobby',b'{"op":"poll"}',403)
+                    for op in ['consoleResult','catalog','report']:
+                        await send('lobby',json.dumps(dict(op=op)).encode(),403)
                     await send('lobby',json.dumps(dict(op='link',uuid=U,nick='Test')).encode(),200)
             finally:await server.close()
         asyncio.run(run())

@@ -25,7 +25,7 @@ public final class Main extends Bridge {
     PlayerPointsAPI pp;
     LuckPerms lp;
     NamespacedKey owner;
-    List<String> ranks,commands;
+    List<String> ranks=List.of();
     final AtomicBoolean busy=new AtomicBoolean();
     final Set<UUID> guards=ConcurrentHashMap.newKeySet();
     final Map<String,Long> throttles=new HashMap<>();
@@ -35,8 +35,7 @@ public final class Main extends Bridge {
         pp=PlayerPoints.getInstance().getAPI();
         lp=Objects.requireNonNull(Bukkit.getServicesManager().load(LuckPerms.class));
         owner=new NamespacedKey(this,"twix_owner");
-        ranks=getConfig().getStringList("ranks");
-        commands=getConfig().getStringList("commands");
+        policy=new GameRules(getConfig().getStringList("command-rules"));
         dir=getDataFolder().toPath().resolve("journal");
         try{Files.createDirectories(dir);}catch(Exception e){throw new IllegalStateException(e);}
         Bukkit.getScheduler().runTaskTimerAsynchronously(this,()->{
@@ -72,26 +71,124 @@ public final class Main extends Bridge {
             try(var d=FileChannel.open(dir,StandardOpenOption.READ)){d.force(true);}
     }
     String field(JsonObject o,String k){return o.has(k)?o.get(k).getAsString():"";}
+    long nextCatalog;
+    GameRules policy;
+    void publishCatalog() throws Exception {
+        var manager=lp.getGroupManager();
+        manager.loadAllGroups().get(10,TimeUnit.SECONDS);
+        var groups=manager.getLoadedGroups().stream().map(g->g.getName()).sorted().toList();
+        var rules=game(()->policy.prefixes().stream().filter(this::registered).toList());
+        send("catalog","groups",groups,"rules",rules);
+        nextCatalog=System.currentTimeMillis()+30000;
+    }
+    boolean registered(String cmd){
+        var command=Bukkit.getCommandMap().getCommand(cmd.split(" ",2)[0]);
+        return command!=null&&GameRules.valid(command.getName().toLowerCase(Locale.ROOT));
+    }
+    static void append(StringBuilder text,net.kyori.adventure.text.Component c){
+        if(text.length()>2048)return;
+        if(c instanceof net.kyori.adventure.text.TextComponent t)text.append(t.content());
+        else if(c instanceof net.kyori.adventure.text.TranslatableComponent t)text.append(t.key());
+        for(var child:c.children())append(text,child);
+    }
+    record Reply(boolean accepted,String text){}
+    Reply dispatch(String command){
+        if(policy.match(command)==null||!registered(command))return new Reply(false,"Команда недоступна.");
+        var out=new StringBuilder();
+        var sender=Bukkit.createCommandSender(c->{
+            if(out.length()<2048){append(out,c);out.append('\n');}
+        });
+        boolean ok=Bukkit.dispatchCommand(sender,command);
+        return new Reply(ok,out.toString().strip());
+    }
+    void console(JsonObject j,String key)throws Exception{
+        Path file=dir.resolve("console-"+key);
+        String status="review",message="Неизвестный результат. Проверьте консоль Paper.";
+        if(Files.notExists(file)){
+            String command=field(j,"command");
+            if(policy.match(command)==null||!game(()->registered(command))){
+                status="failed";message="Команда отсутствует или запрещена правилами TwixMain.";
+            }else{
+                mark(file,"executing");
+                try{
+                    Reply result=game(()->dispatch(command));
+                    status=result.accepted()?"done":"review";
+                    message=result.text().isBlank()?"Команда передана. Нет текстового ответа.":GameRules.safeOutput(result.text());
+                }catch(Exception ignored){status="review";}
+            }
+            mark(file,status);
+        }
+        send("consoleResult","id",key,"status",status,"result",message);
+    }
+    String deliverCommands(List<String> lines,UUID id,String key,boolean groupGranted){
+        if(!available(id))return groupGranted?"review":"wait";
+        Player p=Bukkit.getPlayer(id);
+        boolean verified=true;
+        int step=0;
+        for(String line:lines){
+            step++;
+            if(!p.isOnline())return "review";
+            String cmd=policy.expand(line,p.getName(),id,key);
+            if(cmd==null)return "review";
+            int slot=p.getInventory().firstEmpty(),level=p.getLevel(),before=shards(p);
+            Reply reply=dispatch(cmd);
+            if(!reply.accepted())return "review";
+            if(line.equals("spawnerpickaxe:givespawnerpick {player}")){
+                if(slot<0)return "review";
+                var pick=p.getInventory().getItem(slot);
+                if(pick==null||!pick.getType().name().endsWith("_PICKAXE"))return "review";
+                var meta=pick.getItemMeta();
+                meta.getPersistentDataContainer().set(new NamespacedKey(this,"issued"),PersistentDataType.STRING,key);
+                if(!pick.setItemMeta(meta))return "review";
+            }else if(line.equals("minecraft:experience add {player} 5 levels")){
+                if(p.getLevel()!=level+5)return "review";
+            }else if(line.equals("minecraft:give {player} minecraft:amethyst_shard 16")){
+                if(shards(p)!=before+16)return "review";
+            }else if(!policy.verified(cmd,reply.text())){
+                verified=false;
+                getLogger().warning("Нет подтверждения выдачи заказа "+key+" (шаг "+step+")");
+            }
+        }
+        return verified?"done":"review";
+    }
     void poll()throws Exception{
-        var j=send("poll","inventory",1);
+        if(System.currentTimeMillis()>=nextCatalog){
+            try{publishCatalog();}catch(Exception e){
+                nextCatalog=System.currentTimeMillis()+15000;
+                getLogger().warning("Не удалось обновить группы и команды магазина");
+            }
+        }
+        var j=send("poll","inventory",1,"protocol",3);
+        if(!j.has("ranks"))throw new IllegalStateException("Обновите API магазина");
+        ranks=new ArrayList<>();
+        for(var g:j.getAsJsonArray("ranks"))ranks.add(g.getAsString());
         if(j.has("guards")){
             Set<UUID> latest=new HashSet<>();
             for(var e:j.getAsJsonArray("guards"))latest.add(UUID.fromString(e.getAsString()));
             guards.addAll(latest);guards.retainAll(latest);
         }
         if(!j.has("id"))return;
-        UUID id=UUID.fromString(field(j,"uuid"));
-        User u=lp.getUserManager().loadUser(id).get(12,TimeUnit.SECONDS);
         String key=field(j,"id");
         if(!key.matches("[0-9a-f]{24}"))return;
-        String result=field(j,"kind").equals("sync")?"done":execute(j,id,u,dir.resolve(key));
+        if("console".equals(field(j,"kind"))){console(j,key);return;}
+        UUID id=UUID.fromString(field(j,"uuid"));
+        User u=lp.getUserManager().loadUser(id).get(12,TimeUnit.SECONDS);
+        String result;
+        Path file=dir.resolve(key);
+        try{
+            result=field(j,"kind").equals("sync")?"done":execute(j,id,u,file);
+            if(result.equals("failed")||result.equals("review"))mark(file,result);
+        }catch(Exception ex){
+            result="review";
+            mark(file,result);
+        }
         send("report","uuid",id,"id",key,"status",result,"rank",rank(u),"balance",game(()->pp.look(id)));
     }
     String take(JsonObject j,UUID id,User u,Path file)throws Exception{
         String group=field(j,"target"),cmd=field(j,"command"),source=field(j,"source");
         if(!source.matches("[0-9a-f]{24}")||j.get("delta").getAsInt()!=0)return "failed";
         if(!group.isEmpty()){
-            if(!ranks.contains(group)||!cmd.isEmpty())return "failed";
+            if(lp.getGroupManager().getGroup(group)==null||!cmd.isEmpty())return "failed";
             boolean temporary=j.get("days").getAsInt()>0;
             Path stamp=dir.resolve(source+".expiry");
             if(temporary&&!Files.exists(stamp))return "failed";
@@ -106,7 +203,7 @@ public final class Main extends Bridge {
             }
             return "failed";
         }
-        if(!commands.contains(cmd))return "failed";
+        if(!cmd.isEmpty()&&policy.match(cmd.replace("{player}","Player"))==null)return "failed";
         if(!game(()->Bukkit.getPlayer(id)!=null))return "wait";
         mark(file,"revoking");
         return game(()->{
@@ -137,6 +234,7 @@ public final class Main extends Bridge {
         });
     }
     String execute(JsonObject j,UUID id,User u,Path file)throws Exception{
+        if(j.has("reconcile")&&Files.notExists(file))return "review";
         String s=Files.notExists(file)?"new":Files.readString(file);
         if(Set.of("failed","done","review").contains(s))return s;
         if(!Set.of("new","charged").contains(s))return "review";
@@ -150,11 +248,19 @@ public final class Main extends Bridge {
         }
         boolean gift=kind.equals("gift"),buy=gift||kind.equals("buy");
         if(gift?delta!=0:buy?delta>=0:!Set.of("credit","adjust","bonus").contains(kind))return "review";
+        List<String> lines=cmd.isEmpty()?List.of():List.of(cmd.split("\\n",-1));
+        if(buy&&group.isEmpty()&&lines.isEmpty())return "failed";
         if(buy&&!group.isEmpty()){
             if(!ranks.contains(group)||lp.getGroupManager().getGroup(group)==null||!rank(u).equals(field(j,"expected"))
                 ||ranks.indexOf(group)<=ranks.indexOf(rank(u).replace("~","")))return s.equals("new")?"failed":"review";
-        }else if(buy){
-            if(!commands.contains(cmd)||!game(()->Bukkit.getCommandMap().getCommand(cmd.split(" ")[0])!=null))return s.equals("new")?"failed":"review";
+        }
+        if(buy&&!lines.isEmpty()){
+            if(lines.size()>12||cmd.length()>800||!game(()->{
+                Player online=Bukkit.getPlayer(id);
+                String player=online==null?"Player":online.getName();
+                return lines.stream().allMatch(line->policy.expand(line,player,id,field(j,"id"))!=null&&registered(line));
+            }))
+                return s.equals("new")?"failed":"review";
             if(!game(()->available(id)))return "wait";
         }
         if(s.equals("new")&&!gift){
@@ -183,24 +289,9 @@ public final class Main extends Bridge {
                 lp.getUserManager().saveUser(u).get(12,TimeUnit.SECONDS);
                 result="done";
             }
-        }else result=game(()->{
-            if(!available(id))return "wait";
-            Player p=Bukkit.getPlayer(id);
-            if(!p.getName().matches("[A-Za-z0-9_]{1,16}"))return "review";
-            int slot=p.getInventory().firstEmpty(),level=p.getLevel(),before=shards(p);
-            if(!Bukkit.dispatchCommand(Bukkit.getConsoleSender(),cmd.replace("{player}",p.getName())
-              .replace("{uuid}",id.toString()).replace("{order}",field(j,"id"))))return "review";
-            if(cmd.startsWith("spawnerpickaxe:")){
-                var pick=p.getInventory().getItem(slot);
-                if(pick==null||!pick.getType().name().endsWith("_PICKAXE"))return "review";
-                var meta=pick.getItemMeta();
-                meta.getPersistentDataContainer().set(new NamespacedKey(this,"issued"),PersistentDataType.STRING,field(j,"id"));
-                if(!pick.setItemMeta(meta))return "review";
-            }
-            if(cmd.equals("minecraft:experience add {player} 5 levels")&&p.getLevel()!=level+5)return "review";
-            if(cmd.equals("minecraft:give {player} minecraft:amethyst_shard 16")&&shards(p)!=before+16)return "review";
-            return "done";
-        });
+        }
+        if(!lines.isEmpty()&&(group.isEmpty()||result.equals("done")))
+            result=game(()->deliverCommands(lines,id,field(j,"id"),!group.isEmpty()));
         mark(file,result.equals("wait")?"charged":result);
         return result;
     }

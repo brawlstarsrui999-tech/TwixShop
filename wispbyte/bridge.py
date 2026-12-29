@@ -4,7 +4,7 @@ from aiohttp import web
 from storage import now,js,digest,key,otp,row,number,Denied
 
 LOBBY={'health','gate','leave','redeem','link'}
-MAIN={'health','poll','report','admit','buyer','stats','clans','chest'}
+MAIN={'catalog','consoleResult','health','poll','report','admit','buyer','stats','clans','chest'}
 
 def decide(db,u,k,allow):
     id=u['uuid'];g=db.get('gate',id)
@@ -45,14 +45,51 @@ def lobby(db,d):
     db.put('gate',id,g,10 if g['state']==1 else 120)
     return {'state':g['state']}
 
-def job(db,inventory=False):
+def catalog(db,d):
+    groups=d['groups'];rules=d['rules']
+    if not isinstance(groups,list) or not isinstance(rules,list):raise ValueError
+    if any(not re.fullmatch('[a-zA-Z0-9_.-]{1,128}',g) for g in groups):raise ValueError
+    if any(not isinstance(r,str) or not 0<len(r)<=256 for r in rules):raise ValueError
+    db.put('system','catalog',dict(groups=sorted(set(groups)),rules=rules,updated=now()),180)
+    return {'ok':True}
+
+def console_result(db,k,status,answer):
+    row=db.one("SELECT actor FROM console_jobs WHERE id=? AND status='running'",k)
+    if not row or status not in ('done','failed','review'):return {}
+    actor=row['actor']
+    answer=str(answer)[:1200]
+    db.q('UPDATE console_jobs SET status=?,result=? WHERE id=?',status,answer,k)
+    db.log(actor,'console-'+status,k)
+    if actor in db.admins:
+        label={'done':'Команда принята','failed':'Отклонено','review':'Нужна ручная сверка'}[status]
+        db.notify(actor,f'🖥 TwixMain · {label}\n{k}\n{answer}')
+    return {'ok':True}
+
+def console_job(db):
+    for r in list(db.q("SELECT id FROM console_jobs WHERE status='running' AND expires<=?",now())):
+        console_result(db,r['id'],'review','Нет ответа сервера. Автоповтор отключён.')
+    for r in list(db.q("SELECT * FROM console_jobs WHERE status='queued' ORDER BY rowid LIMIT 20")):
+        db.q("UPDATE console_jobs SET status='running',expires=? WHERE id=?",now()+90,r['id'])
+        if r['actor'] not in db.admins or r['expires']<=now():
+            console_result(db,r['id'],'failed','Подтверждение истекло или доступ отозван.')
+            continue
+        return dict(kind='console',id=r['id'],command=r['command'])
+    return {}
+
+def job(db,inventory=False,modern=False):
     res={'guards':[r[0] for r in db.q('SELECT uuid FROM users WHERE factor=1 AND chest=1 AND uuid IS NOT NULL')]}
+    if modern:
+        res['ranks']=list(db.ranks())
+        task=console_job(db)
+        if task:return dict(res,**task)
     ts=now()
     o=db.one("""SELECT * FROM orders a WHERE status IN ('queued','running') AND ready<=? AND (? OR kind NOT IN ('gift','take'))
         AND NOT EXISTS(SELECT 1 FROM orders b WHERE b.uuid=a.uuid AND b.id<>a.id
         AND (b.status='review' OR (b.status='running' AND b.ready>?)))
         ORDER BY ready,created,rowid LIMIT 1""",ts,inventory,ts)
     if o:
+        if modern and o['status']=='running' and o['kind']!='sync':
+            res['reconcile']=True
         db.q("UPDATE orders SET status='running',ready=? WHERE id=?",ts+60,o['id'])
         body=json.loads(o['data']) or {}
         res.update({k:body[k] for k in ['command','days','target','expected','source'] if k in body})
@@ -91,7 +128,9 @@ def backend(db,d):
         if not g or g['state']!=1 or (db.mandatory and not db.player(id).get('factor')):return {}
         db.put('closed',g['sid'],1,180);db.pop('gate',id)
         return {'ok':True}
-    if op=='poll':return job(db,d.get('inventory')==1)
+    if op=='catalog':return catalog(db,d)
+    if op=='consoleResult':return console_result(db,d['id'],d['status'],d['result'])
+    if op=='poll':return job(db,d.get('inventory')==1,d.get('protocol')==3)
     if op=='report':return report(db,d)
     if op=='chest':
         u=db.player(id)
@@ -141,7 +180,9 @@ def app(db,keys):
             if d['op'] in (LOBBY-{'health'})|{'report','admit','chest'} and str(uuid.UUID(d['uuid']))!=d['uuid']:raise ValueError
             with db.tx():
                 if not db.once('nonce',n,120):raise web.HTTPConflict()
-                result={'ok':True,'role':role} if d['op']=='health' else (lobby if role=='lobby' else backend)(db,d)
+                if d['op']=='poll' and d.get('protocol')!=3:
+                    result={'upgrade':'TwixMain v3'}
+                else:result={'ok':True,'role':role} if d['op']=='health' else (lobby if role=='lobby' else backend)(db,d)
                 data=js(result).encode()
         except (KeyError,ValueError,TypeError,AttributeError,Denied):raise web.HTTPBadRequest()
         return web.Response(body=data,content_type='application/json',headers={'X-Mac':mac(keys[role],'response\n'+n,data)})

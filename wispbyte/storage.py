@@ -4,8 +4,8 @@ from pathlib import Path
 from contextlib import contextmanager
 
 ROOT=Path(__file__).resolve().parent
-RANKS={'coal':25,'iron':75,'gold':150,'diamond':300,'emerald':399,'netherite':499}
-COMMANDS=['spawnerpickaxe:givespawnerpick {player}','minecraft:give {player} minecraft:amethyst_shard 16','minecraft:experience add {player} 5 levels']
+SEED_PRICES={'coal':25,'iron':75,'gold':150,'diamond':300,'emerald':399,'netherite':499}
+SEED_COMMANDS=['spawnerpickaxe:givespawnerpick {player}','minecraft:give {player} minecraft:amethyst_shard 16','minecraft:experience add {player} 5 levels']
 DEFAULT=dict(name='Товар',description='',price=1,cat=2,image='items',active=0,deleted=0,discount=0,target='',command='',upgrade=0,days=0)
 
 def now(): return int(time.time())
@@ -51,6 +51,9 @@ class DB:
         CREATE TABLE IF NOT EXISTS scores(category TEXT,uid TEXT,title TEXT,score REAL,PRIMARY KEY(category,uid));
         CREATE INDEX IF NOT EXISTS chart ON scores(category,score);
         CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,actor INTEGER,action TEXT,details TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS console_jobs(id TEXT PRIMARY KEY,actor INTEGER NOT NULL,command TEXT NOT NULL,
+        status TEXT NOT NULL,expires INTEGER NOT NULL,result TEXT DEFAULT '');
+        CREATE INDEX IF NOT EXISTS console_queue ON console_jobs(status,expires);
         CREATE TABLE IF NOT EXISTS incidents(charge TEXT PRIMARY KEY,tg INTEGER,payload TEXT,amount INTEGER,created INTEGER);
         """)
         self.admins={int(x) for x in os.getenv('ADMIN_IDS','').split(',') if x.strip()}
@@ -100,11 +103,11 @@ class DB:
         self.send(t,p,priority=priority)
     def seed(self):
         for i,name in enumerate(['Привилегии','Предметы','Другие услуги'],1):self.put('cat',i,name)
-        for i,(r,p) in enumerate(RANKS.items(),1):
+        for i,(r,p) in enumerate(SEED_PRICES.items(),1):
             self.put('goods',i,dict(DEFAULT,name=r.title(),target=r,price=p,image=r,cat=1,description='Постоянный ранг. Наборы и права — в /donate.',active=1,upgrade=1))
         self.put('goods',7,dict(DEFAULT,name='Diamond · 30 дней',target='diamond',days=30,price=100,cat=1,image='month',active=1,description='Без автопродления'))
         for i,(n,d,p,img) in enumerate([('Кирка спавнера','Одноразовая кирка',90,'pick'),('Осколки Пустоты','16 осколков аметиста',15,'shards'),('Знания древних','5 уровней опыта',30,'xp')]):
-            self.put('goods',8+i,dict(DEFAULT,name=n,description=d,price=p,image=img,cat=3 if i==2 else 2,command=COMMANDS[i],active=int(i!=0)))
+            self.put('goods',8+i,dict(DEFAULT,name=n,description=d,price=p,image=img,cat=3 if i==2 else 2,command=SEED_COMMANDS[i],active=int(i!=0)))
     def order(self,u,kind,title,delta,data=None,status='queued',stars=0):
         need(u.get('uuid'),'Сначала привяжите персонажа.')
         k=key()
@@ -133,18 +136,53 @@ class DB:
         self.q("UPDATE orders SET status='queued',charge=? WHERE id=? AND status='checkout'",charge,k)
         self.log(t,'stars',k)
         return True
+    def ranks(self):
+        # Ordering and upgrade credits are independent. Permanent SKUs set credits.
+        goods=self.items('goods').values()
+        prices={}
+        for g in goods:
+            name=g.get('target')
+            if not name:continue
+            prices.setdefault(name,0)
+            if not g.get('deleted') and not g.get('days'):
+                prices[name]=min(prices[name] or g['price'],g['price'])
+        order=self.get('system','rankOrder',[])
+        return {name:prices[name] for name in [*order,*prices] if name in prices}
+
+    def templates(self,value,console=False):
+        rules=self.get('system','catalog',{}).get('rules',[])
+        lines=value.replace('\r\n','\n').strip().split('\n')
+        need(len(value)<=800 and len(lines)<=(1 if console else 12),'До 12 команд, всего до 800 символов. В консоли одна команда.')
+        out=[]
+        for line in lines:
+            cmd=line.strip().removeprefix('/')
+            need(cmd and not re.search(r'[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]',cmd))
+            need(re.fullmatch(r'[a-z0-9_-]+(?::[a-z0-9_-]+)?',cmd.partition(' ')[0]),'Проверьте имя команды.')
+            need(not re.search(r'(?i)(?:^|[ :])(op|deop|sudo|execute|eval|shell|bash|cmd|script|runcommand|console|rcon|file|files|env|debug|dump|paste|token|password|secret|download|upload|plugman|js|reload|restart|stop)(?:[ .=:]|$)|[.]env|[.]key|[.]pem|[.][.]|[/\\;&|$<>]|[0-9]{7,}:[a-zA-Z0-9_-]{20,}',cmd),'Запрещённые параметры игровой команды.')
+            clean=cmd if console else re.sub(r'\{(player|uuid|order)\}','value',cmd)
+            need(not re.search(r'[{}]',clean),'Разрешены только {player}, {uuid}, {order} в товарах.')
+            need(any(cmd==p or cmd.startswith(p+' ') for p in rules),'Команда не разрешена TwixMain. Проверьте правила и связь с сервером.')
+            out.append(cmd)
+        return '\n'.join(out)
+
     def price(self,u,i):
         g=self.get('goods',i);need(g and g['active'] and not g['deleted'],'Товар недоступен.')
         r=u['rank_name'];base=g['price']
         if g['target']:
-            need(RANKS.get(g['target'],0)>RANKS.get(r.lstrip('~'),0),'Этот или более высокий ранг уже действует.')
-            if g['upgrade'] and not g['days']:base-=RANKS.get(r,0)
-        else:need(g['command'] in COMMANDS,'Команда не настроена.')
+            ranks=self.ranks()
+            catalog=self.get('system','catalog')
+            need(not catalog or g['target'] in catalog['groups'],'Группа отсутствует на сервере.')
+            sequence=list(ranks)
+            current=r.lstrip('~')
+            need(current not in ranks or sequence.index(g['target'])>sequence.index(current),'Этот или более высокий ранг уже действует.')
+            if g['upgrade'] and not g['days']:base-=ranks.get(r,0)
+        if g['command'] and g['command'] not in SEED_COMMANDS:self.templates(g['command'])
+        need(g['target'] or g['command'],'Команда не настроена.')
         need(base>0)
         p=self.get('promo',u['promo'],{})
         promo=p.get('remaining',0)>0 and p['percent']>g['discount']
         pct=p['percent'] if promo else g['discount']
-        return dict(cost=(base*(100-pct)+99)//100,expected=r,product=i,promo=u['promo'] if promo else '',revision=digest(js(g)),command=g['command'],target=g['target'],days=g['days'],pct=pct)
+        return dict(cost=(base*(100-pct)+99)//100,expected=r,product=i,promo=u['promo'] if promo else '',revision=digest(js([g,self.ranks() if g['target'] else None])),command=g['command'],target=g['target'],days=g['days'],pct=pct)
     def buy(self,u,k):
         need(not self.blocked(u['tg']))
         t=u['tg'];offer=self.get('quote',t)
@@ -165,12 +203,14 @@ class DB:
             v=number(v,*{'price':(1,10**8),'cat':(1,10**6),'discount':(0,99),'days':(0,3650)}.get(f,(0,1)))
             if f=='cat':need(self.get('cat',v))
         else:
-            need(0<len(v)<=(48 if f=='name' else 450))
+            need(0<len(v)<=(48 if f=='name' else 800 if f=='command' else 450))
             if f=='image':need(re.fullmatch('tg:[a-zA-Z0-9_-]+|[a-z0-9_]+',v))
-            if f=='target':need(v in RANKS);g['command']=''
-            if f=='command':need(v in COMMANDS);g.update(target='',days=0,upgrade=0)
+            if f=='target':
+                if v=='-':v='';g.update(days=0,upgrade=0)
+                else:need(v in self.get('system','catalog',{}).get('groups',[]),'Обновите список групп TwixMain.')
+            if f=='command':v='' if v=='-' else self.templates(v)
         g[f]=v
-        need(not g['active'] or g['target'] or g['command'] in COMMANDS,'Настройте выдачу.')
+        need(not g['active'] or g['target'] or g['command'],'Настройте выдачу.')
         need(not g['days'] or (g['target'] and not g['upgrade']),'Для подписки отключите зачёт.')
         self.put('goods',i,g)
     def factor(self,u,active):

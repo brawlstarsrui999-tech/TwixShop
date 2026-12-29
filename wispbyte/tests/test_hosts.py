@@ -44,7 +44,8 @@ start.start()
                 if os.getenv('GITHUB_ACTIONS'):self.fail('JDK and both JARs required')
                 self.skipTest('Run after Java build')
             path=Path(tmp)
-            subprocess.run(['javac','-cp',str(jars[0]),'-d',tmp,'tests/HostCheck.java'],check=True)
+            subprocess.run(['javac','-cp',str(jars[0]),'-d',tmp,'tests/HostCheck.java','tests/RulesCheck.java'],check=True)
+            subprocess.run(['java','-cp',os.pathsep.join([tmp,str(jars[0])]),'ru.twix.RulesCheck'],check=True)
             keys={k:os.urandom(32).hex() for k in ['main','lobby']}
             cert=path/'server.crt';priv=path/'server.key'
             generate(cert,priv,'127.0.0.1')

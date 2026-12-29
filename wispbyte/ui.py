@@ -1,10 +1,10 @@
 """Russian Telegram screens. Routes never trust callback_data for permissions."""
 import re,os,sqlite3,json
 from urllib.parse import urlsplit
-from storage import RANKS,COMMANDS,DEFAULT,Denied,row,need,number,key,digest,otp,now
+from storage import SEED_COMMANDS,DEFAULT,Denied,row,need,number,key,digest,otp,now
 from bridge import decide
 
-FIELDS={'name':'Название','description':'Описание','price':'Цена','image':'Фото','cat':'Категория','discount':'Скидка %','command':'Команда','target':'Группа','upgrade':'Зачёт','days':'Срок','active':'Публикация','deleted':'Удаление'}
+FIELDS={'name':'Название','description':'Описание','price':'Цена','image':'Фото','cat':'Категория','discount':'Скидка %','command':'Команды','target':'Группа','upgrade':'Зачёт','days':'Срок','active':'Публикация','deleted':'Удаление'}
 STATUS={'invoice':'счёт','checkout':'оплата','done':'готово','review':'сверка','queued':'очередь','failed':'отказ','running':'обработка','cancel':'отменено'}
 TOP={'money':'💰 Деньги','clan':'🏰 Казна кланов','time':'⌛ Онлайн','kills':'⚔ Убийства'}
 
@@ -113,7 +113,7 @@ def account(db,t,v,w,z):
         o=db.one("SELECT * FROM orders WHERE id=? AND tg=? AND uuid=? AND status='done' AND kind IN ('buy','gift')",argument,uid,u['uuid'])
         need(o and not db.get('taken',argument))
         b=json.loads(o['data'] or '{}')
-        need(isinstance(b,dict) and (b.get('target') in RANKS or b.get('command') in COMMANDS))
+        need(isinstance(b,dict) and ((b.get('target') and not b.get('command')) or b.get('command') in SEED_COMMANDS),'Составная или нестандартная выдача требует ручного изъятия.')
         data.update(source=argument,target=b.get('target',''),command=b.get('command',''),days=b.get('days',0))
         title='Изъять без возврата TC · '+o['title']
     else:raise Denied('Неизвестное действие')
@@ -137,17 +137,88 @@ def account(db,t,v,w,z):
     db.log(t,'account-'+action,[uid,u['uuid'],argument,result])
     return card('admin',result,[go,back])
 
+def preview(db,t,mode,value,product='',field=''):
+    need(t in db.admins)
+    k=key()
+    draft=dict(id=k,mode=mode,value=value,product=product,field=field)
+    if mode=='console':
+        draft['value']=db.templates(value,True)
+        title='🖥 Консоль TwixMain · выполнить сейчас?'
+    elif mode=='ranks':
+        names=value.split()
+        need(len(names)==len(set(names)) and set(names)==set(db.ranks()),'Укажите каждую группу каталога ровно один раз.')
+        draft['before']=list(db.ranks())
+        title='👑 Порядок от низшего к высшему'
+    else:
+        g=db.get('goods',product)
+        need(g and not g['deleted'] and field in ('target','command','deleted','active'))
+        if field=='command' and value!='-':draft['value']=db.templates(value)
+        draft['before']=digest(json.dumps(g,sort_keys=True))
+        title=f"{g['name']} · {FIELDS[field]}"
+    db.put('actionPreview',t,draft,180)
+    return card('admin',title+'\n\n'+draft['value'],[row(('✓ Подтвердить','a:apply:'+k),('Отмена','a'))],False)
+
+def tools_panel(db,t,v,w,z):
+    need(t in db.admins)
+    back=row(('‹ Управление','a'))
+    catalog=db.get('system','catalog',{})
+    if v=='apply':
+        draft=db.get('actionPreview',t)
+        need(draft and draft['id']==w,'Подтверждение устарело.')
+        db.pop('actionPreview',t)
+        mode=draft['mode'];value=draft['value']
+        db.log(t,'approved',draft)
+        if mode=='console':
+            db.templates(value,True)
+            db.q("INSERT INTO console_jobs(id,actor,command,status,expires) VALUES(?,?,?,'queued',?)",w,t,value,now()+120)
+            return card('admin','⏳ Отправлено в очередь TwixMain · '+w,[back])
+        if mode=='ranks':
+            need(list(db.ranks())==draft['before'],'Каталог изменился.')
+            db.put('system','rankOrder',value.split())
+            return tools_panel(db,t,'ranks','','')
+        i=draft['product']
+        need(digest(json.dumps(db.get('goods',i),sort_keys=True))==draft['before'],'Товар уже изменён.')
+        db.edit(i,draft['field'],value)
+        return panel(db,t,'a:list' if db.get('goods',i)['deleted'] else 'a:item:'+str(i))
+    if v=='console':
+        need(catalog,'Нет свежего ответа TwixMain.')
+        db.q("UPDATE users SET state='a:console' WHERE tg=?",t)
+        return card('admin','🖥 Консоль сервера · TwixMain\nОтправьте одну игровую команду без / для предпросмотра. Не вводите пароли и ключи.\n\nРазрешённые команды\n'+', '.join(catalog['rules']),[back])
+    if v=='ranks':
+        db.q("UPDATE users SET state='a:ranks' WHERE tg=?",t)
+        return card('admin','👑 Порядок привилегий\nПришлите названия через пробел от низшего ранга к высшему. Цены и сроки меняются в карточках товаров.\n\n'+' '.join(db.ranks()),[row(('Группы LuckPerms','a:groups')),back])
+    if v=='group':
+        options=db.get('groupPicker',t)
+        need(options and options['product']==w and z in options['choices'])
+        return preview(db,t,'edit',options['choices'][z],w,'target')
+    need(catalog,'TwixMain не передал группы. Проверьте подключение и версию JAR.')
+    groups=catalog['groups']
+    page=number(z or 0,0)
+    options={key():g for g in groups[page*8:page*8+8]}
+    rows=[]
+    if w:
+        db.put('groupPicker',t,dict(product=w,choices=options),180)
+        db.q("UPDATE users SET state=? WHERE tg=?",'a:field:'+w+':target',t)
+        rows=[row((g,f'a:group:{w}:{k}')) for k,g in options.items()]
+    nav=[]
+    if page:nav.append(('‹ Назад',f'a:groups:{w}:{page-1}'))
+    if (page+1)*8<len(groups):nav.append(('Далее ›',f'a:groups:{w}:{page+1}'))
+    desc='Выберите группу или введите имя. Для очистки отправьте минус.' if w else '\n'.join(options.values())
+    return card('admin',f"👑 LuckPerms · {len(groups)} групп · {now()-catalog['updated']} с назад\n"+desc,rows+([row(*nav)] if nav else [])+[back])
+
 def panel(db,t,a,text='',photo=''):
     need(t in db.admins,'Доступ закрыт.')
     db.log(t,'admin',a)
     _,v,w,z=(a.split(':',3)+['','',''])[:4]
     back=row(('‹ Управление','a'))
+    if v in ('console','groups','group','ranks','apply'):return tools_panel(db,t,v,w,z)
     if v in ('users','find','user','add','sub','gifts','takes','gift','take','lock','unlock','confirm','stars'):
         return account(db,t,v,w,z)
     if not v:
         s=db.one("SELECT COUNT(*) n,COALESCE(-SUM(delta),0) tc FROM orders WHERE kind='buy' AND status='done'")
         return card('admin',f"✦ Управление TwixRPG\nПокупок · {s['n']} / {s['tc']} TC",[
             row(('👥 Аккаунты','a:users'),('⭐ Выключить Stars' if db.live else '⭐ Включить Stars','a:stars:'+str(int(not db.live)))),
+            row(('🖥 Консоль сервера','a:console'),('👑 Порядок групп','a:ranks')),
             row(('Каталог','a:list'),('Новый товар','a:goods')),row(('Категория','a:cat'),('Промокод','a:coupon')),
             row(('Баланс','a:adjust'),('Все заказы','sales:0')),row(('Рассылка','a:draft'),('Журнал','a:logs'))])
     if v=='list':
@@ -156,7 +227,7 @@ def panel(db,t,a,text='',photo=''):
     if v=='item':
         g=db.get('goods',w);need(g and not g['deleted'])
         f=[(label,'a:field:'+w+':'+k) for k,label in FIELDS.items()]
-        return card(g['image'],f"{g['name']} · {g['price']} TC\n{g['description']}\n{g['target'] or g['command']}",[row(*f[i:i+2]) for i in range(0,len(f),2)]+[back])
+        return card(g['image'],f"{g['name']} · {g['price']} TC\n{g['description']}\nГруппа · {g['target'] or '—'} · {g['days']} дн.\n{g['command']}",[row(*f[i:i+2]) for i in range(0,len(f),2)]+[back])
     if v=='send':
         draft=db.get('draft',t);need(draft and draft['id']==w)
         db.pop('draft',t);p=draft['payload']
@@ -172,8 +243,8 @@ def panel(db,t,a,text='',photo=''):
     if v=='field':
         g=db.get('goods',w);need(g and z in FIELDS)
         tip=FIELDS[z]+' · '+str(g[z])+'\nВведите значение. Переключатели 1 — да, 0 — нет.'
-        if z=='target':tip+='\n'+', '.join(RANKS)
-        if z=='command':tip+='\n'+'\n'.join(COMMANDS)
+        if z=='target':return tools_panel(db,t,'groups',w,'')
+        if z=='command':tip='Каждая команда с новой строки, до 12 строк и 800 символов. Метки {player}, {uuid}, {order}. Группа сохраняется. Для очистки отправьте минус.\nРазрешено TwixMain · '+', '.join(db.get('system','catalog',{}).get('rules',[]))
         if z=='cat':tip+='\n'+'\n'.join(f'{i} · {n}' for i,n in db.items('cat').items())
         if z=='image':tip+='\nОтправьте фото или имя файла без .png'
     else:need(v in tips);tip=tips[v]
@@ -183,6 +254,11 @@ def panel(db,t,a,text='',photo=''):
 def admin_input(db,t,a,text,photo):
     need(t in db.admins)
     _,v,w,z=(a.split(':',3)+['','',''])[:4]
+    if v=='console':return preview(db,t,'console',text)
+    if v=='ranks':return preview(db,t,'ranks',text)
+    if v=='field' and z in ('target','command','deleted','active'):
+        need(0<len(text)<=800)
+        return preview(db,t,'edit',text,w,z)
     db.log(t,'admin-input',[a,text,photo])
     rows=[row(('Управление','a'))]
     if v=='find':
@@ -247,6 +323,7 @@ def screen(db,u,a,text='',photo=''):
     t=u['tg'];id=u['uuid'];state=u['state']
     def ask(s):db.q('UPDATE users SET state=? WHERE tg=?',s,t)
     ask('')
+    if t in db.admins and not a.startswith('a:apply:'):db.pop('actionPreview',t)
     if t in db.admins and not a.startswith('a:confirm:'):db.pop('adminConfirm',t)
     if db.blocked(t):
         if a=='help' or (not a and text in ('/support','/paysupport')):a='help'
@@ -348,7 +425,8 @@ def screen(db,u,a,text='',photo=''):
         return card('coins','Счёт в очереди на отправку.')
     if name=='c':
         i=number(v);rows=[]
-        for k,g in db.items('goods').items():
+        ranks=list(db.ranks())
+        for k,g in sorted(db.items('goods').items(),key=lambda pair:ranks.index(pair[1]['target']) if pair[1]['target'] in ranks else len(ranks)):
             if g['active'] and not g['deleted'] and g['cat']==i:
                 rows.append(row((f"{g['name']} · {g['price']} TC",f'g:{k}')))
         if i==3:rows.extend(row((n,f'c:{k}')) for k,n in db.items('cat').items() if k>3)
