@@ -1,5 +1,6 @@
 package ru.twix;
 import org.bukkit.*;
+import net.kyori.adventure.text.Component;
 import org.bukkit.event.*;
 import org.bukkit.entity.Player;
 import org.bukkit.block.*;
@@ -162,6 +163,27 @@ public final class Main extends Bridge {
         }
         return verified?"done":"review";
     }
+    void announce(JsonObject notice){
+        var violet=net.kyori.adventure.text.format.TextColor.color(0xB679FF);
+        var white=net.kyori.adventure.text.format.TextColor.color(0xF3EDFF);
+        var message=Component.text("✦  TWIXRPG  •  ОБЪЯВЛЕНИЕ\n",violet)
+            .decorate(net.kyori.adventure.text.format.TextDecoration.BOLD);
+        Component body=Component.empty().append(message);
+        for(var part:notice.getAsJsonArray("parts")){
+            var data=part.getAsJsonObject();
+            String text=field(data,"text"),url=field(data,"url");
+            if(url.isEmpty())body=body.append(Component.text(text,white));
+            else{
+                var uri=java.net.URI.create(url);
+                if(!"https".equals(uri.getScheme())||uri.getHost()==null||uri.getUserInfo()!=null)return;
+                body=body.append(Component.text(text,violet)
+                    .decorate(net.kyori.adventure.text.format.TextDecoration.UNDERLINED)
+                    .hoverEvent(Component.text("Перейти → "+uri.getHost(),white))
+                    .clickEvent(net.kyori.adventure.text.event.ClickEvent.openUrl(url)));
+            }
+        }
+        for(Player player:Bukkit.getOnlinePlayers())player.sendMessage(body);
+    }
     void poll()throws Exception{
         if(System.currentTimeMillis()>=nextCatalog){
             try{publishCatalog();}catch(Exception e){
@@ -169,7 +191,8 @@ public final class Main extends Bridge {
                 getLogger().warning("Не удалось обновить группы и команды магазина");
             }
         }
-        var j=send("poll","inventory",1,"protocol",3);
+        var j=send("poll","inventory",1,"protocol",3,"announcements",game(()->!Bukkit.getOnlinePlayers().isEmpty()));
+        if(j.has("notice"))sync(()->announce(j.getAsJsonObject("notice")));
         if(!j.has("ranks"))throw new IllegalStateException("Обновите API магазина");
         ranks=new ArrayList<>();
         for(var g:j.getAsJsonArray("ranks"))ranks.add(g.getAsString());

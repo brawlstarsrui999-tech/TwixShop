@@ -305,6 +305,42 @@ class Suite(unittest.TestCase):
         with self.assertRaises(Denied):self.d.templates('list\nlist',True)
         self.click('a:field:1:command',1);self.msg('list',1)
         self.assertFalse(self.d.get('goods',1)['command'])
+    def test_one_notice(self):
+        self.click('a:post',1);self.msg('test',1)
+        self.assertFalse(self.d.get('adPreview',1))
+        self.click('a:post',8);self.msg('Открой [наш бот](https://t.me/twix_official_bot)!',8)
+        d=self.d;token=d.get('adPreview',8)['id']
+        poll=dict(op='poll',protocol=3,announcements=True)
+        self.assertNotIn('notice',backend(d,poll))
+        self.click('a:saveAd:'+token,1)
+        self.assertNotIn('notice',backend(d,poll))
+        self.click('a:saveAd:'+token,8)
+        self.assertNotIn('notice',backend(d,dict(poll,announcements=False)))
+        parts=backend(d,poll)['notice']['parts']
+        self.assertEqual(parts[1],dict(text='наш бот',url='https://t.me/twix_official_bot'))
+        self.restart();self.click('a:saveAd:'+token,8);self.d.pop('system','noticePause')
+        self.assertNotIn('notice',backend(self.d,poll))
+    def test_auto_notice(self):
+        self.click('a:auto',8);self.msg('30\n[Сайт](https://example.org)',8)
+        k=self.d.get('adPreview',8)['id'];self.click('a:saveAd:'+k,8)
+        poll=dict(op='poll',protocol=3,announcements=True)
+        self.assertNotIn('notice',backend(self.d,poll))
+        self.restart();d=self.d
+        ad=d.get('notice',k);ad['due']=now()-7200;d.put('notice',k,ad)
+        self.assertIn('notice',backend(d,poll))
+        self.assertGreaterEqual(d.get('notice',k)['due'],now()+1799)
+        d.pop('system','noticePause')
+        self.assertNotIn('notice',backend(d,poll))
+        self.click('a:toggleAd:'+k,8);self.assertFalse(d.get('notice',k)['enabled'])
+        self.click('a:editAd:'+k,8);self.msg('15\nНовый текст',8)
+        self.click('a:saveAd:'+d.get('adPreview',8)['id'],8)
+        self.assertEqual(d.get('notice',k)['minutes'],15)
+        self.click('a:deleteAd:'+k,8);self.click('a:removeAd:'+k,8)
+        self.assertFalse(d.get('notice',k))
+    def test_notice_links(self):
+        from ui import notice_parts
+        for url in ('file:///tmp/test','javascript:bad','https://user@example.org','http://example.org'):
+            with self.assertRaises(Denied):notice_parts('[Сайт]('+url+')')
     def test_shop(self):
         self.link();d=self.d
         self.msg('/admin',8);self.click('a:coupon',8);self.msg('VOID 20 5',8)

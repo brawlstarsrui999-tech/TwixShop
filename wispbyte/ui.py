@@ -213,11 +213,85 @@ def tools_panel(db,t,v,w,z):
     desc='Выберите группу или введите имя. Для очистки отправьте минус.' if w else '\n'.join(options.values())
     return card('admin',f"👑 LuckPerms · {len(groups)} групп · {now()-catalog['updated']} с назад\n"+desc,rows+([row(*nav)] if nav else [])+[back])
 
+def notice_parts(text):
+    need(0<len(text)<=650 and text.count('\n')<=8 and not re.search(r'[§\x00-\x09\x0b-\x1f\u202a-\u202e\u2066-\u2069]',text),'До 650 символов и 9 строк.')
+    parts=[];start=0
+    for m in re.finditer(r'\[([^\[\]\n]{1,80})\]\(([^()\s]+)\)',text):
+        label,url=m.groups()
+        parsed=urlsplit(url)
+        need(label.strip() and url.startswith('https://') and parsed.hostname and parsed.username is None
+             and re.fullmatch(r'[A-Za-z0-9.-]+',parsed.hostname) and (parsed.port or 443)==443
+             and re.fullmatch(r"https://[a-zA-Z0-9._~:/?#&=+!%,$@*-]+",url)
+             and not re.search(r'%(?![a-fA-F0-9]{2})',url),'Нужна HTTPS-ссылка без логина и пароля.')
+        if m.start()>start:parts.append(dict(text=text[start:m.start()]))
+        parts.append(dict(text=label,url=url))
+        start=m.end()
+    if start<len(text):parts.append(dict(text=text[start:]))
+    need(all('](' not in p['text'] for p in parts),'Проверьте формат [текст](https://сайт).')
+    return parts
+
+def notices(db,t,action,k='',text=None):
+    need(t in db.admins)
+    back=row(('‹ Объявления','a:ads'))
+    if action=='ads':
+        rows=[row(('📢 Разовое','a:post'),('⏱ Автоматическое','a:auto'))]
+        items=[]
+        for r in db.q("SELECT k,v FROM records WHERE bucket='notice' ORDER BY rowid DESC"):
+            ad=json.loads(r['v'])
+            label='⏸' if not ad['enabled'] else (f"↻ {ad['minutes']} мин" if ad['minutes'] else '⏳')
+            items.append(row((label+' · '+ad['body'].splitlines()[0][:32],'a:viewAd:'+r['k'])))
+        return card('admin','✦ Объявления · основной сервер\nСообщения видят игроки онлайн.',rows+pages(items,number(k or 0,0),'a:ads:')+[row(('‹ Управление','a'))])
+    if action in ('post','auto','editAd'):
+        old=db.get('notice',k) if action=='editAd' else None
+        need(action!='editAd' or old)
+        auto=action=='auto' or bool(old and old['minutes'])
+        if text is None:
+            db.q("UPDATE users SET state=? WHERE tg=?",f'a:{action}:{k}',t)
+            tip='Первой строкой укажите интервал в минутах (1–43200), ниже текст.' if auto else 'Отправьте текст сообщения.'
+            return card('admin',tip+'\nСсылки необязательны. Пример\n\n'+('30\n' if auto else '')+'✦ Открывай [наш Telegram](https://t.me/twix_official_bot) и привязывай аккаунт!',[back])
+        minutes=0
+        if auto:
+            n,_,text=text.partition('\n')
+            minutes=number(n.strip(),1,43200)
+        text=text.strip()
+        ad=dict(body=text,parts=notice_parts(text),minutes=minutes,actor=t,enabled=True)
+        token=key()
+        db.put('adPreview',t,dict(id=token,ad=ad,edit=k if old else '',revision=old and old['revision']),180)
+        title=f'Каждые {minutes} мин · первый показ через {minutes} мин' if minutes else 'Разовая отправка'
+        links=[[dict(text='↗ '+p['text'][:50],url=p['url'])] for p in ad['parts'] if 'url' in p]
+        need(len(links)<=5,'До пяти ссылок.')
+        return card('admin','Предпросмотр · '+title+'\n\n✦ TWIXRPG • ОБЪЯВЛЕНИЕ\n'+text,links+[row(('✓ Подтвердить','a:saveAd:'+token),('Отмена','a:ads'))],False)
+    if action=='saveAd':
+        draft=db.get('adPreview',t)
+        need(draft and draft['id']==k,'Подтверждение устарело.')
+        ad=draft['ad'];uid=draft['edit'] or k
+        if draft['edit']:need(db.get('notice',uid,{}).get('revision')==draft['revision'])
+        db.pop('adPreview',t)
+        ad.update(due=now()+60*ad['minutes'],revision=key())
+        db.put('notice',uid,ad)
+        db.log(t,'notice-save',[uid,ad])
+        return card('admin','✓ Расписание сохранено' if ad['minutes'] else '✓ В очереди на отправку. Если сервер пуст, сообщение ждёт до 10 минут.',[back])
+    ad=db.get('notice',k);need(ad,'Объявление уже снято.')
+    if action=='deleteAd':
+        return card('admin','Удалить объявление?\n'+ad['body'],[row(('Удалить','a:removeAd:'+k),('Отмена','a:ads'))])
+    if action=='removeAd':
+        db.pop('notice',k)
+        return notices(db,t,'ads')
+    if action=='toggleAd':
+        need(ad['minutes'])
+        ad.update(enabled=not ad['enabled'],due=now()+60*ad['minutes'],revision=key())
+        db.put('notice',k,ad)
+    rows=[row(('✎ Изменить','a:editAd:'+k),('Удалить','a:deleteAd:'+k))]
+    if ad['minutes']:rows.append(row(('Пауза' if ad['enabled'] else 'Возобновить','a:toggleAd:'+k)))
+    title=f"Каждые {ad['minutes']} мин" if ad['minutes'] else 'Разовое'
+    return card('admin',title+(' · пауза' if not ad['enabled'] else '')+'\n\n'+ad['body'],rows+[back])
+
 def panel(db,t,a,text='',photo=''):
     need(t in db.admins,'Доступ закрыт.')
     db.log(t,'admin',a)
     _,v,w,z=(a.split(':',3)+['','',''])[:4]
     back=row(('‹ Управление','a'))
+    if v in ('ads','post','auto','editAd','viewAd','saveAd','toggleAd','deleteAd','removeAd'):return notices(db,t,v,w)
     if v in ('console','groups','group','ranks','apply'):return tools_panel(db,t,v,w,z)
     if v in ('users','find','user','add','sub','gifts','takes','gift','take','lock','unlock','confirm','stars'):
         return account(db,t,v,w,z)
@@ -225,6 +299,7 @@ def panel(db,t,a,text='',photo=''):
         s=db.one("SELECT COUNT(*) n,COALESCE(-SUM(delta),0) tc FROM orders WHERE kind='buy' AND status='done'")
         return card('admin',f"✦ Управление TwixRPG\nПокупок · {s['n']} / {s['tc']} TC",[
             row(('👥 Аккаунты','a:users'),('⭐ Выключить Stars' if db.live else '⭐ Включить Stars','a:stars:'+str(int(not db.live)))),
+            row(('📢 Объявления на сервере','a:ads')),
             row(('🖥 Консоль сервера','a:console'),('👑 Порядок групп','a:ranks')),
             row(('Каталог','a:list'),('Новый товар','a:goods')),row(('Категория','a:cat'),('Промокод','a:coupon')),
             row(('Баланс','a:adjust'),('Все заказы','sales:0')),row(('Рассылка','a:draft'),('Журнал','a:logs'))])
@@ -261,6 +336,7 @@ def panel(db,t,a,text='',photo=''):
 def admin_input(db,t,a,text,photo):
     need(t in db.admins)
     _,v,w,z=(a.split(':',3)+['','',''])[:4]
+    if v in ('post','auto','editAd'):return notices(db,t,v,w,text)
     if v=='console':return preview(db,t,'console',text)
     if v=='ranks':return preview(db,t,'ranks',text)
     if v=='field' and z in ('target','command','deleted','active'):
@@ -330,6 +406,7 @@ def screen(db,u,a,text='',photo=''):
     t=u['tg'];id=u['uuid'];state=u['state']
     def ask(s):db.q('UPDATE users SET state=? WHERE tg=?',s,t)
     ask('')
+    if t in db.admins and not a.startswith('a:saveAd:'):db.pop('adPreview',t)
     if t in db.admins and not a.startswith('a:apply:'):db.pop('actionPreview',t)
     if t in db.admins and not a.startswith('a:confirm:'):db.pop('adminConfirm',t)
     if db.blocked(t):

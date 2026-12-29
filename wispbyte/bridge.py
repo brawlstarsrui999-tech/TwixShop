@@ -122,6 +122,25 @@ def report(db,d):
         if s=='done' and o['kind'] in ['credit','bonus']:db.notify(o['tg'],f"💎 {db.player(o['uuid']).get('nick','')} · Зачислено {o['delta']} TwixCoin")
     return {}
 
+def next_notice(db):
+    ts=now()
+    if db.get('system','noticePause'):return None
+    due=[]
+    for row in list(db.q("SELECT k,v FROM records WHERE bucket='notice'")):
+        ad=json.loads(row['v']);k=row['k']
+        if ad['actor'] not in db.admins or (not ad['minutes'] and ts-ad['due']>600):
+            db.pop('notice',k);db.log(ad['actor'],'notice-expired',k)
+        elif ad['enabled'] and ad['due']<=ts:due.append((ad['due'],k,ad))
+    if not due:return None
+    _,k,ad=min(due)
+    if ad['minutes']:
+        ad['due']=ts+60*ad['minutes']
+        db.put('notice',k,ad)
+    else:db.pop('notice',k)
+    db.put('system','noticePause',1,8)
+    db.log(ad['actor'],'notice-dispatched',k)
+    return dict(parts=ad['parts'])
+
 def backend(db,d):
     op=d['op'];id=d.get('uuid')
     if op=='linkHint':return hint(db,db.player(id))
@@ -134,7 +153,12 @@ def backend(db,d):
         return {'ok':True}
     if op=='catalog':return catalog(db,d)
     if op=='consoleResult':return console_result(db,d['id'],d['status'],d['result'])
-    if op=='poll':return job(db,d.get('inventory')==1,d.get('protocol')==3)
+    if op=='poll':
+        result=job(db,d.get('inventory')==1,d.get('protocol')==3)
+        if d.get('protocol')==3 and d.get('announcements') is True:
+            notice=next_notice(db)
+            if notice:result['notice']=notice
+        return result
     if op=='report':return report(db,d)
     if op=='chest':
         u=db.player(id)
