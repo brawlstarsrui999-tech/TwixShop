@@ -36,7 +36,7 @@ def lobby(db,d):
         if g and g['sid']==sid:db.pop('gate',id)
         return {}
     if not sid or db.get('closed',sid):return {'state':-1}
-    if u and u['nick']!=d['nick']:db.q('UPDATE users SET nick=? WHERE uuid=?',d['nick'],id)
+    if u and u['nick']!=d['nick']:db.q('UPDATE characters SET nick=? WHERE uuid=?',d['nick'],id)
     if db.mandatory and not u.get('factor'):return {'state':0,**hint(db,u)}
     if not g or g['sid']!=sid:
         if g:db.put('closed',g['sid'],1,180)
@@ -80,7 +80,7 @@ def console_job(db):
     return {}
 
 def job(db,inventory=False,modern=False):
-    res={'guards':[r[0] for r in db.q('SELECT uuid FROM users WHERE factor=1 AND chest=1 AND uuid IS NOT NULL')]}
+    res={'guards':[r[0] for r in db.q('SELECT uuid FROM characters WHERE factor=1 AND chest=1 AND uuid IS NOT NULL')]}
     if modern:
         res['ranks']=list(db.ranks())
         task=console_job(db)
@@ -109,7 +109,7 @@ def report(db,d):
         p=db.get('promo',promo)
         if promo and p:p['remaining']+=1;db.put('promo',promo,p)
     db.q('UPDATE orders SET status=?,ready=? WHERE id=?','queued' if s=='wait' else s,now()+15,o['id'])
-    db.q('UPDATE users SET balance=?,rank_name=?,synced=? WHERE uuid=?',number(d['balance'],0,2147483647),d['rank'],now(),d['uuid'])
+    db.q('UPDATE characters SET balance=?,rank_name=?,synced=? WHERE uuid=?',number(d['balance'],0,2147483647),d['rank'],now(),d['uuid'])
     if s!='wait' and o['kind']!='sync':
         db.log(o['tg'],s,o['id'])
         if s=='review' and db.support:db.notify(db.support,'⚠ Сверьте заказ '+o['id'])
@@ -119,7 +119,7 @@ def report(db,d):
             msg={'done':'✓ Выполнено','failed':'Отказ сервера','review':'Требуется сверка'}[s]+' · '+o['title']
             if data.get('actor'):db.notify(data['actor'],msg+' · '+str(o['tg']))
             if s=='done':db.notify(o['tg'],msg)
-        if s=='done' and o['kind'] in ['credit','bonus']:db.notify(o['tg'],f"💎 Зачислено {o['delta']} TwixCoin")
+        if s=='done' and o['kind'] in ['credit','bonus']:db.notify(o['tg'],f"💎 {db.player(o['uuid']).get('nick','')} · Зачислено {o['delta']} TwixCoin")
     return {}
 
 def backend(db,d):

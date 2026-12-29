@@ -66,7 +66,7 @@ def operator(db,act,args):
             id,ticket=args;u=db.player(id)
             need(u.get('factor') and db.get('ticket',ticket) and not db.get('recovery',id))
             k=os.environ['RECOVERY_KEY'];need(len(k)>=32);db.put('recovery',id,[digest(k),now()+86400,u['tg']],172800)
-            db.notify(u['tg'],'⚠ Оператор запросил восстановление. Отменить можно в течение суток.',[row(('Отклонить восстановление','stopRecovery'))],10)
+            db.notify(u['tg'],'⚠ Оператор запросил восстановление. Отменить можно в течение суток.',[row(('Отклонить восстановление','stopRecovery:'+id))],10)
             db.log(0,act,[id,ticket]);print('Запрос принят. Завершите через 24–48 часов.')
         elif act=='recover-final':
             id,=args;k=os.environ['RECOVERY_KEY'];r=db.get('recovery',id);u=db.player(id)
@@ -74,7 +74,7 @@ def operator(db,act,args):
             need(not db.one("SELECT id FROM orders WHERE uuid=? AND status IN ('queued','running','review','checkout')",id))
             db.pop('recovery',id);db.pop('current',id);db.pop('security',u['tg'])
             db.factor(u,False)
-            db.q("UPDATE users SET uuid=NULL,nick=NULL,balance=NULL,synced=0,rank_name='default',state='' WHERE tg=?",u['tg'])
+            db.unlink(u['tg'],id)
             db.log(0,act,id)
         elif act=='resolve':
             k,s,note=args

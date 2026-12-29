@@ -56,6 +56,57 @@ class Suite(unittest.TestCase):
         self.msg('/start',2);self.click('me',2);self.msg(c,2)
         self.assertIsNone(self.d.user(2)['uuid'])
         self.restart();self.assertEqual(self.d.user(1)['balance'],500)
+    def another(self,nick):
+        uid=str(uuid.uuid4())
+        code=lobby(self.d,dict(op='link',uuid=uid,nick=nick))['code']
+        self.d.pop('bindTry',1)
+        self.click('addMC');self.msg(code)
+        self.assertEqual(self.d.user(1)['uuid'],uid)
+        return uid
+    def test_slots(self):
+        self.link();b=self.another('Two');c=self.another('Three')
+        d=self.d
+        fourth=str(uuid.uuid4())
+        code=lobby(d,dict(op='link',uuid=fourth,nick='Four'))['code']
+        with self.assertRaises(Denied):d.bind(d.user(1),code)
+        self.msg('/start',2)
+        with self.assertRaises(Denied):d.select_player(2,b)
+        self.restart();d=self.d
+        self.assertEqual(d.user(1)['uuid'],c)
+        self.assertEqual(len(d.characters(1)),3)
+        self.click('switch:'+U)
+        self.assertEqual(d.user(1)['balance'],500)
+        self.click('a:find',8);self.msg('Two',8)
+        self.assertEqual(d.get('inspectPlayer',8),b)
+        self.click('a:add:1',8);self.msg('15',8);self.confirm()
+        self.assertEqual(d.one("SELECT uuid FROM orders WHERE kind='adjust'")['uuid'],b)
+        self.assertEqual(d.user(1)['uuid'],U)
+    def test_first_link_bonus_and_gate(self):
+        self.link();b=self.another('Second');d=self.d
+        d.factor(d.player(b),True)
+        self.assertFalse(d.one("SELECT * FROM orders WHERE kind='bonus'"))
+        d.factor(d.player(U),True)
+        lobby(d,dict(op='gate',uuid=U,sid='first',nick='Void'))
+        self.click('allow:'+d.get('gate',U)['key'])
+        self.assertTrue(backend(d,dict(op='admit',uuid=U)))
+        self.assertEqual(d.user(1)['uuid'],b)
+        self.restart();d=self.d
+        d.factor(d.player(U),False);d.factor(d.player(U),True)
+        self.assertEqual(list(map(tuple,d.q("SELECT uuid,delta FROM orders WHERE kind='bonus'"))),[(U,10)])
+        d.unlink(1,b)
+        self.assertEqual(d.user(1)['uuid'],U)
+    def test_switch_payment(self):
+        self.link();d=self.d
+        self.click('buy:9');q=d.get('quote',1)['id']
+        k=d.order(d.user(1),'credit','Stars',50,status='invoice',stars=50)
+        p=dict(currency='XTR',total_amount=50,invoice_payload=k,telegram_payment_charge_id='unique',id='checkout')
+        self.assertTrue(d.payment(1,p,False))
+        b=self.another('Other')
+        with self.assertRaises(Denied):d.buy(d.user(1),q)
+        self.assertTrue(d.payment(1,p,True))
+        self.assertFalse(d.payment(1,p,True))
+        self.assertEqual(d.one('SELECT uuid FROM orders WHERE id=?',k)['uuid'],U)
+        self.assertIsNone(d.player(b)['balance'])
     def test_factor(self):
         self.link();d=self.d
         self.assertFalse(d.mandatory)

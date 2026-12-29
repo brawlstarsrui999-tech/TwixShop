@@ -38,6 +38,22 @@ class DB:
         CREATE TABLE IF NOT EXISTS users(tg INTEGER PRIMARY KEY,uuid TEXT UNIQUE,nick TEXT,
         balance INTEGER CHECK(balance>=0),rank_name TEXT DEFAULT 'default',synced INTEGER DEFAULT 0,
         panel INTEGER,state TEXT DEFAULT '',factor INTEGER DEFAULT 0,buyer INTEGER DEFAULT 0,chest INTEGER DEFAULT 1,promo TEXT DEFAULT '');
+        CREATE TABLE IF NOT EXISTS characters(
+            uuid TEXT PRIMARY KEY,tg INTEGER NOT NULL REFERENCES users(tg),nick TEXT,
+            balance INTEGER CHECK(balance>=0),rank_name TEXT DEFAULT 'default',
+            synced INTEGER DEFAULT 0,factor INTEGER DEFAULT 0,chest INTEGER DEFAULT 1,promo TEXT DEFAULT '');
+        CREATE INDEX IF NOT EXISTS by_owner ON characters(tg);
+        CREATE TABLE IF NOT EXISTS first_link(tg INTEGER PRIMARY KEY,uuid TEXT NOT NULL);
+        INSERT OR IGNORE INTO characters SELECT uuid,tg,nick,balance,rank_name,synced,factor,chest,promo
+            FROM users WHERE uuid IS NOT NULL;
+        INSERT OR IGNORE INTO first_link SELECT tg,uuid FROM users WHERE uuid IS NOT NULL;
+        CREATE TRIGGER IF NOT EXISTS import_character AFTER INSERT ON users WHEN NEW.uuid IS NOT NULL BEGIN
+            INSERT INTO characters VALUES(NEW.uuid,NEW.tg,NEW.nick,NEW.balance,NEW.rank_name,NEW.synced,NEW.factor,NEW.chest,NEW.promo);
+            INSERT OR IGNORE INTO first_link VALUES(NEW.tg,NEW.uuid);
+        END;
+        CREATE TRIGGER IF NOT EXISTS limit_characters BEFORE INSERT ON characters
+            WHEN (SELECT count(*) FROM characters WHERE tg=NEW.tg)>=3 AND NOT EXISTS(SELECT 1 FROM characters WHERE uuid=NEW.uuid)
+            BEGIN SELECT RAISE(ABORT,'limit'); END;
         CREATE TABLE IF NOT EXISTS records(bucket TEXT,k TEXT,v TEXT,expires INTEGER DEFAULT 0,PRIMARY KEY(bucket,k));
         CREATE INDEX IF NOT EXISTS expiry ON records(expires);
         CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY,tg INTEGER REFERENCES users,uuid TEXT NOT NULL,kind TEXT,title TEXT,
@@ -93,8 +109,29 @@ class DB:
     @live.setter
     def live(self,value):self.put('system','stars',bool(value))
     def blocked(self,t):return t not in self.admins and bool(self.get('blocked',t))
-    def user(self,t):return self.one("SELECT * FROM users WHERE tg=?",t)
-    def player(self,id):return self.one("SELECT * FROM users WHERE uuid=?",id)
+    def user(self,t):
+        u=self.one("SELECT * FROM users WHERE tg=?",t)
+        if u.get('uuid'):u.update(self.player(u['uuid']))
+        return u
+    def player(self,id):return self.one("SELECT * FROM characters WHERE uuid=?",id)
+    def characters(self,t):
+        return [dict(r) for r in self.q('SELECT * FROM characters WHERE tg=? ORDER BY rowid',t)]
+    def select_player(self,t,id):
+        need(self.player(id).get('tg')==t,'Этот персонаж недоступен.')
+        self.q("UPDATE users SET uuid=?,state='' WHERE tg=?",id,t)
+        for b in ('quote','security'):self.pop(b,t)
+        self.log(t,'switch',id)
+        self.refresh(self.player(id))
+    def unlink(self,t,id):
+        need(self.player(id).get('tg')==t)
+        active=self.user(t)['uuid']==id
+        self.q('DELETE FROM characters WHERE tg=? AND uuid=?',t,id)
+        if active:
+            self.q("UPDATE users SET uuid=NULL,nick=NULL,balance=NULL,synced=0,rank_name='default',factor=0,chest=1,promo='',state='' WHERE tg=?",t)
+            self.pop('quote',t)
+            rest=self.characters(t)
+            if rest:self.select_player(t,rest[0]['uuid'])
+        self.log(t,'unlink',id)
     def send(self,t,p,method='sendMessage',priority=1,tag=None):
         self.q('INSERT OR IGNORE INTO outbox(dedup,dest,method,params,priority) VALUES(?,?,?,?,?)',digest(f'{tag or key()}:{t}'),t,method,js(p),priority)
     def notify(self,t,text,rows=None,priority=1):
@@ -118,7 +155,7 @@ class DB:
     def payment(self,t,p,paid):
         k=p.get('invoice_payload','')
         o=self.one("SELECT * FROM orders WHERE id=? AND tg=? AND kind='credit'",k,t)
-        match=o and o['uuid']==self.user(t).get('uuid') and p.get('currency')=='XTR' and o['stars']==p.get('total_amount') and o['stars']>0
+        match=o and self.player(o['uuid']).get('tg')==t and p.get('currency')=='XTR' and o['stars']==p.get('total_amount') and o['stars']>0
         if not paid:
             if not self.live or self.blocked(t) or not match or now()-o['created']>1800:return False
             if o['status']=='checkout':return self.get('checkout',k)==p.get('id')
@@ -186,14 +223,14 @@ class DB:
     def buy(self,u,k):
         need(not self.blocked(u['tg']))
         t=u['tg'];offer=self.get('quote',t)
-        need(offer and offer['id']==k,'Счёт закрыт.')
+        need(offer and offer.get('uuid')==u['uuid'] and offer['id']==k,'Счёт закрыт.')
         b=self.price(u,offer['body']['product'])
         need(u['uuid'] and b==offer['body'] and now()-u['synced']<=180,'Условия изменились. Обновите кабинет и товар.')
         reserved=self.one("SELECT COALESCE(SUM(-delta),0) n FROM orders WHERE uuid=? AND status IN ('queued','running','review') AND delta<0",u['uuid'])['n']
         need(u['balance']>=reserved+b['cost'],'Недостаточно свободных TwixCoin.')
         if b['promo']:
             p=self.get('promo',b['promo']);p['remaining']-=1
-            self.put('promo',b['promo'],p);self.q("UPDATE users SET promo='' WHERE tg=?",t)
+            self.put('promo',b['promo'],p);self.q("UPDATE characters SET promo='' WHERE uuid=?",u['uuid'])
         self.pop('quote',t)
         return self.order(u,'buy',self.get('goods',b['product'])['name'],-b['cost'],b)
     def edit(self,i,f,v):
@@ -215,13 +252,21 @@ class DB:
         self.put('goods',i,g)
     def factor(self,u,active):
         id=u['uuid'];need(id)
-        self.q('UPDATE users SET factor=? WHERE uuid=?',active,id)
+        self.q('UPDATE characters SET factor=? WHERE uuid=?',active,id)
         self.pop('gate',id);self.pop('reset',id)
-        if active and self.once('bonus',id):self.order(u,'bonus','Защита аккаунта',10)
+        first=self.one('SELECT uuid FROM first_link WHERE tg=?',u['tg'])
+        if (active and first.get('uuid')==id and not self.get('bonus',id)
+            and not self.one("SELECT 1 FROM orders WHERE tg=? AND kind='bonus'",u['tg'])
+            and self.once('bonusOwner',u['tg'])):
+            self.put('bonus',id,1)
+            self.order(u,'bonus','Защита аккаунта',10)
         self.log(u['tg'],'factor',active)
     def bind(self,u,c):
         h=digest(c.strip().upper());id=self.get('links',h)
-        need(id and not u['uuid'] and not self.player(id) and self.get('current',id)==h,'Код истёк или неверен.')
+        need(len(self.characters(u['tg']))<3,'Уже привязано три персонажа.')
+        need(id and not self.player(id) and self.get('current',id)==h,'Код истёк или неверен.')
         self.pop('links',h);self.pop('current',id)
-        self.q('UPDATE users SET uuid=?,nick=? WHERE tg=?',id,self.get('nick',id),u['tg'])
-        self.refresh(self.user(u['tg']));self.log(u['tg'],'link',id)
+        self.q('INSERT INTO characters(uuid,tg,nick) VALUES(?,?,?)',id,u['tg'],self.get('nick',id))
+        self.q('INSERT OR IGNORE INTO first_link VALUES(?,?)',u['tg'],id)
+        self.select_player(u['tg'],id)
+        self.log(u['tg'],'link',id)
